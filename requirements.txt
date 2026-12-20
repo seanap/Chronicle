@@ -4,3 +4,6 @@ garminconnect==0.3.2
 python-dotenv==1.0.1
 requests==2.32.3
 PyYAML==6.0.3
+google-auth-oauthlib==1.2.2
+oauthlib==4.0.1
+tzdata==2026.6

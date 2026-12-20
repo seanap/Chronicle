@@ -1,5 +1,8 @@
 # Chronicle API Documentation
 
+[Chronicle Coach](COACH.md) documents the opt-in `POST /agent-control/coach/query` API,
+workout previews, save and delivery approvals, and the private `/mcp` interface for ChatGPT.
+
 Base URL (local):
 - `http://localhost:1609`
 

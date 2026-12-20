@@ -258,6 +258,15 @@ def _actual_miles_by_date(activities: list[dict[str, Any]]) -> dict[str, float]:
     return totals
 
 
+def planned_mileage(day: dict[str, Any], sessions: list[dict[str, Any]]) -> tuple[float | None, float]:
+    """Return Plan's displayed mileage and the amount represented only by a day total."""
+    total = sum(max(_as_float(s.get("planned_miles")) or 0.0, 0.0) for s in sessions if isinstance(s, dict))
+    if total > 0:
+        return total, 0.0
+    miles = _as_float(day.get("planned_total_miles"))
+    return miles, max(miles or 0.0, 0.0)
+
+
 def _plan_day_map(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     mapped: dict[str, dict[str, Any]] = {}
     for row in rows:
@@ -396,8 +405,6 @@ def get_plan_payload(
             if isinstance(plan_sessions_by_day, dict)
             else []
         )
-        planned_from_day = _as_float(plan_row.get("planned_total_miles")) or 0.0
-        session_total = 0.0
         session_values: list[float] = []
         session_details: list[dict[str, Any]] = []
         if isinstance(sessions_for_day, list):
@@ -407,7 +414,6 @@ def get_plan_payload(
                 planned_piece = _as_float(session.get("planned_miles"))
                 if planned_piece is None or planned_piece <= 0:
                     continue
-                session_total += planned_piece
                 session_values.append(planned_piece)
                 workout_code = str(session.get("workout_code") or "").strip()
                 workout_record = workout_lookup.get(workout_code)
@@ -431,7 +437,8 @@ def get_plan_payload(
                         "planned_workout": planned_workout,
                     }
                 )
-        planned = session_total if session_total > 0 else planned_from_day
+        planned, _ = planned_mileage(plan_row, sessions_for_day if isinstance(sessions_for_day, list) else [])
+        planned = planned or 0.0
         actual = _as_float(actual_miles.get(day_key)) or 0.0
         run_type = str(plan_row.get("run_type") or "").strip()
         notes = str(plan_row.get("notes") or "").strip()

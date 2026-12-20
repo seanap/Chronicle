@@ -1,0 +1,25 @@
+# Optional third service. Omit the entire service for REST and ChatGPT.
+# Enable only after independent Drive credentials and IDs have been prepared.
+services:
+  chronicle-drive:
+    image: seanap/chronicle:latest
+    command: ["python", "-m", "coach_service.bridge", "run"]
+    network_mode: bridge
+    user: "${COACH_DRIVE_UID:-1000}:${COACH_DRIVE_GID:-1000}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      COACH_INDEX: /coach-index/coach.db
+      COACH_DRIVE_STATE: /coach-drive
+      COACH_TZ: "${COACH_TZ:-${TIMEZONE:-America/New_York}}"
+    volumes:
+      - ./data/coach:/coach-index:ro
+      - ./coach-drive:/coach-drive
+    healthcheck:
+      test: ["CMD", "python", "-m", "coach_service.bridge", "health"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    restart: unless-stopped

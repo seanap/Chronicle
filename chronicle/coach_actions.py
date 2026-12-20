@@ -1,0 +1,441 @@
+"""Narrow, versioned assistant actions over the existing Plan and Workout stores."""
+
+import datetime as dt
+import hashlib
+import json
+import math
+import re
+import time
+from contextlib import contextmanager
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+import yaml
+
+from . import agent_store, storage
+from . import workout_workshop as workshop
+from .garmin_sync_queue import build_running_workout
+from .pace_workshop import DEFAULT_MARATHON_GOAL
+from .plan_data import planned_mileage
+
+
+class Conflict(ValueError):
+    pass
+
+
+def version(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[
+        :32
+    ]
+
+
+def _keys(body, required, optional=()):
+    if (
+        not isinstance(body, dict)
+        or not set(required) <= body.keys()
+        or set(body) - set(required) - set(optional)
+    ):
+        raise ValueError("Unexpected or missing fields")
+
+
+def _code(raw):
+    if not isinstance(raw, str) or not re.fullmatch("[a-z0-9][a-z0-9_-]{0,79}", raw):
+        raise ValueError("Use a Chronicle workout code")
+    return raw
+
+
+def _duration(value):
+    if not isinstance(value, str) or not re.fullmatch(
+        r"\d{1,6}(?:\.\d{1,4})?\s?(?:s|sec|min|m|mi|km)", value, re.I
+    ):
+        raise ValueError("Use a number followed by s, min, m, km or mi")
+    return value
+
+
+def _steps(items, *, grouped=False):
+    if not isinstance(items, list) or not 1 <= len(items) <= 30:
+        raise ValueError("Provide 1-30 steps")
+    steps = []
+    for row in items:
+        if isinstance(row, dict) and "steps" in row:
+            _keys(row, {"repeat", "steps"})
+            if grouped or type(row["repeat"]) is not int or not 2 <= row["repeat"] <= 30:
+                raise ValueError("Use one level of repeated groups")
+            children = _steps(row["steps"], grouped=True)
+            steps.append({f"repeat({row['repeat']})": children})
+            continue
+        _keys(row, {"type", "duration"}, {"repeat", "recovery", "target"})
+        if row["type"] not in ("warmup", "run", "cooldown", "recovery", "rest"):
+            raise ValueError("Unsupported running step")
+        value = _duration(row["duration"])
+        if "target" in row:
+            target = row["target"]
+            if not isinstance(target, str) or not re.fullmatch(
+                r"(H\([zZ][1-5]\)|P\(\$[a-zA-Z0-9_-]{1,30}\))", target
+            ):
+                raise ValueError("Use a Chronicle pace token or heart rate zone")
+            value += " @" + target
+        step = {row["type"]: value}
+        repeat = row.get("repeat", 1)
+        if type(repeat) is not int or not 1 <= repeat <= 30:
+            raise ValueError("Repeat must be 1-30")
+        if repeat > 1:
+            inner = [step]
+            if "recovery" in row:
+                inner.append({"recovery": _duration(row["recovery"])})
+            step = {f"repeat({repeat})": inner}
+        elif "recovery" in row:
+            raise ValueError("Recovery in a repeat requires repeat > 1")
+        steps.append(step)
+    return steps
+
+
+def _new_workout(spec):
+    _keys(spec, {"label", "steps"})
+    label = spec["label"]
+    if not isinstance(label, str) or not re.fullmatch(r"[\w ,.()+-]{1,60}", label) or not label.strip():
+        raise ValueError("Invalid workout label")
+    steps = _steps(spec["steps"])
+    code = "coach-" + version(spec)[:16]
+    text = yaml.safe_dump(
+        {
+            "workout_id": code,
+            "run_type_default": "SOS",
+            "workout": {"type": "Run", "name": label, "steps": steps},
+        },
+        sort_keys=False,
+    )
+    return workshop.parse_workout_yaml_document(text), text
+
+
+def _definition(path, body):
+    if "workout" in body:
+        workout, text = _new_workout(body["workout"])
+    else:
+        workout = workshop.get_workout_definition(path, _code(body["workout_code"]), initialize=False)
+        text = None
+    if not workout or workout.get("invalid") or workout.get("workout_type") != "run":
+        raise ValueError("A valid running workout is required")
+    return workout, text
+
+
+def _remote(path, workout):
+    goal = storage.get_plan_setting(path, "pace_workshop.marathon_goal", DEFAULT_MARATHON_GOAL)
+    return build_running_workout(workout, goal)
+
+
+def workout_details(path, workout, remote):
+    goal = storage.get_plan_setting(path, "pace_workshop.marathon_goal", DEFAULT_MARATHON_GOAL)
+    resolved = workshop.collect_workout_target_references(workout, goal)
+    return {
+        "label": workout["label"],
+        "steps": workout["structured_steps"],
+        "resolved_targets": {v["raw"]: v["display"] for v in resolved},
+        "target_units": "Pace min/mi or Garmin HR zone",
+        "garmin_steps": len(remote["workoutSegments"][0]["workoutSteps"]),
+    }
+
+
+def _snapshot(conn, date):
+    day = conn.execute("SELECT * FROM plan_days WHERE date_local=?", (date,)).fetchone()
+    sessions = conn.execute(
+        "SELECT * FROM plan_sessions WHERE date_local=? ORDER BY ordinal,session_id", (date,)
+    ).fetchall()
+    record = dict(day) if day else {}
+    items = [dict(row) for row in sessions]
+    return record, items, version([record, items])
+
+
+def _validate_date(settings, value):
+    if not isinstance(value, str) or dt.date.fromisoformat(value).isoformat() != value:
+        raise ValueError("Use a local YYYY-MM-DD date")
+    if dt.date.fromisoformat(value) < dt.datetime.now(ZoneInfo(settings.timezone)).date():
+        raise ValueError("Pick today or a future date")
+
+
+def _draft(settings, body, actor):
+    _keys(body, {"date_local", "planned_miles"}, {"workout_code", "workout"})
+    if ("workout_code" in body) == ("workout" in body):
+        raise ValueError("Provide either an existing code or new workout")
+    date = body["date_local"]
+    _validate_date(settings, date)
+    miles = body["planned_miles"]
+    if type(miles) not in (int, float) or not math.isfinite(miles) or not 0.01 <= miles <= 200:
+        raise ValueError("Invalid planned miles")
+    path = settings.processed_log_file
+    workout, _ = _definition(path, body)
+    remote = _remote(path, workout)
+    with storage._connect_runtime_db(path) as conn:
+        conn.execute("BEGIN")
+        day, sessions, base = _snapshot(conn, date)
+    code = workout["workout_id"]
+    if day.get("is_complete") or any(s["workout_code"] == code for s in sessions):
+        raise Conflict("Completed day or workout already attached")
+    prior_miles, carry = planned_mileage(day, sessions)
+    preview = {
+        "date_local": date,
+        "timezone": settings.timezone,
+        "workout_code": code,
+        **workout_details(path, workout, remote),
+        "previous_sessions": len(sessions),
+        "preserved_day_only_miles": carry,
+        "add_miles": miles,
+        "new_total_miles": round((prior_miles or 0) + miles, 4),
+        "garmin_enabled": settings.enable_garmin and settings.enable_coach_garmin_sync,
+    }
+    if len(json.dumps(preview, ensure_ascii=True).encode()) > 5800:
+        raise ValueError("Preview too large")
+    draft = agent_store.create_draft(
+        settings.state_dir,
+        resource_kind="coach_session",
+        payload=body,
+        base_version=base,
+        requested_by=actor,
+        source="coach",
+        title=code,
+    )
+    expires = int(time.time()) + 1800
+    token = version([draft["draft_id"], base, body, remote, preview, expires])
+    agent_store.update_draft(
+        settings.state_dir,
+        draft["draft_id"],
+        status="validated",
+        validation={
+            "valid": True,
+            "preview": preview,
+            "version": token,
+            "expires": expires,
+            "remote_hash": version(remote),
+        },
+    )
+    agent_store.append_audit_event(
+        settings.state_dir, event_type="coach.preview", actor=actor, resource_id=draft["draft_id"]
+    )
+    return {
+        "status": "preview",
+        "draft_id": draft["draft_id"],
+        "version": token,
+        "expires_utc": dt.datetime.fromtimestamp(expires, dt.timezone.utc).isoformat(),
+        "preview": preview,
+    }, 201
+
+
+@contextmanager
+def _lock(path):
+    owner = uuid4().hex
+    if not storage.acquire_runtime_lock(path, "coach.plan", owner, 120):
+        raise Conflict("Plan is busy, refresh status")
+    try:
+        yield
+    finally:
+        storage.release_runtime_lock(path, "coach.plan", owner)
+
+
+def _append(settings, draft, workout, text):
+    path = settings.processed_log_file
+    body = draft["payload"]
+    date = body["date_local"]
+    code = workout["workout_id"]
+    now = dt.datetime.now(dt.timezone.utc).isoformat()
+    session_id = "coach-" + version(draft["draft_id"])
+    existing = workshop.get_workout_definition(path, code, initialize=False)
+    if existing and _remote(path, existing) != _remote(path, workout):
+        raise Conflict("Workout definition changed")
+    with storage._connect_runtime_db(path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        day, sessions, base = _snapshot(conn, date)
+        if any(s["session_id"] == session_id for s in sessions):
+            return
+        if base != draft["base_version"]:
+            raise Conflict("Plan changed. Preview again")
+        if text and not existing:
+            workshop.create_workout_definition_from_yaml(path, yaml_text=text)
+        # Preserve existing IDs, actuals, source activities, completion and private notes.
+        conn.execute(
+            """INSERT INTO plan_days (date_local,timezone,run_type,planned_total_miles,updated_at_utc)
+                        VALUES(?,?,'SOS',?,?) ON CONFLICT(date_local) DO UPDATE SET
+                        planned_total_miles=excluded.planned_total_miles,
+                        run_type=coalesce(plan_days.run_type,excluded.run_type),updated_at_utc=excluded.updated_at_utc""",
+            (date, settings.timezone, draft["validation"]["preview"]["new_total_miles"], now),
+        )
+        ordinal = max([s["ordinal"] for s in sessions] + [0]) + 1
+        carry = draft["validation"]["preview"]["preserved_day_only_miles"]
+        if carry:
+            # The Plan UI displays the sum of positive sessions when any exist.
+            # Preserve an existing day-only target as its own unstructured block.
+            conn.execute(
+                """INSERT INTO plan_sessions (session_id,date_local,ordinal,planned_miles,
+                          run_type,updated_at_utc) VALUES(?,?,?,?,?,?)""",
+                ("prior-" + version(draft["draft_id"]), date, ordinal, carry, day.get("run_type"), now),
+            )
+            ordinal += 1
+        conn.execute(
+            """INSERT INTO plan_sessions (session_id,date_local,ordinal,planned_miles,
+                        run_type,workout_code,updated_at_utc) VALUES(?,?,?,?,'SOS',?,?)""",
+            (
+                session_id,
+                date,
+                ordinal,
+                body["planned_miles"],
+                code,
+                now,
+            ),
+        )
+
+
+def _get(settings, draft_id):
+    if not isinstance(draft_id, str) or not re.fullmatch(r"draft_\d{8}T\d{6}Z_[a-f0-9]{8}", draft_id):
+        raise ValueError("Invalid draft ID")
+    draft = agent_store.get_draft(settings.state_dir, draft_id)
+    if not draft or draft.get("resource_kind") != "coach_session" or not draft.get("validation"):
+        raise Conflict("Preview is unavailable or was edited")
+    return draft
+
+
+def _receipt(settings, draft):
+    info = draft["validation"]
+    receipt = storage.get_runtime_value(
+        settings.processed_log_file, "coach.delivery." + draft["draft_id"], {}
+    )
+    return dict(
+        draft_id=draft["draft_id"],
+        status=draft["status"],
+        version=info["version"],
+        date_local=info["preview"]["date_local"],
+        workout_code=info["preview"]["workout_code"],
+        garmin=receipt.get("status", "not_requested"),
+    )
+
+
+def _attached(path, draft):
+    preview = draft["validation"]["preview"]
+    date = preview["date_local"]
+    sessions = storage.list_plan_sessions(path, start_date=date, end_date=date).get(date, [])
+    return any(
+        s["session_id"] == "coach-" + version(draft["draft_id"])
+        and s["workout_code"] == preview["workout_code"]
+        and s["planned_miles"] == preview["add_miles"]
+        for s in sessions
+    )
+
+
+def dispatch(settings, action, body, actor):
+    if action == "preview":
+        return _draft(settings, body, actor)
+    if action == "status":
+        _keys(body, {"draft_id"})
+        return _receipt(settings, _get(settings, body["draft_id"])), 200
+    if action not in ("apply", "garmin"):
+        raise ValueError()
+    _keys(body, {"draft_id", "version", "confirmed"})
+    if body["confirmed"] is not True:
+        raise ValueError("Explicit confirmation required")
+    path = settings.processed_log_file
+    with _lock(path):
+        draft = _get(settings, body["draft_id"])
+        info = draft["validation"]
+        if body["version"] != info["version"]:
+            raise Conflict("Preview changed")
+        if action == "apply" and draft["status"] == "applied":
+            return _receipt(settings, draft), 200
+        if time.time() > info["expires"]:
+            raise Conflict("Preview expired")
+        _validate_date(settings, info["preview"]["date_local"])
+        workout, text = _definition(path, draft["payload"])
+        remote = _remote(path, workout)
+        if (
+            version(
+                [
+                    draft["draft_id"],
+                    draft["base_version"],
+                    draft["payload"],
+                    remote,
+                    info["preview"],
+                    info["expires"],
+                ]
+            )
+            != body["version"]
+            or settings.timezone != info["preview"]["timezone"]
+        ):
+            raise Conflict("Plan, workout or pace targets changed")
+        if action == "apply":
+            if draft["status"] != "validated":
+                raise Conflict("Preview again")
+            _append(settings, draft, workout, text)
+            draft = agent_store.update_draft(
+                settings.state_dir, draft["draft_id"], status="applied", apply_result={"saved": True}
+            )
+        else:
+            if not settings.enable_garmin or not settings.enable_coach_garmin_sync:
+                return {"error": "Garmin delivery disabled"}, 403
+            if draft["status"] != "applied" or not _attached(path, draft):
+                raise Conflict("Apply and verify the planned workout first")
+            key = "coach.delivery." + draft["draft_id"]
+            if storage.get_runtime_value(path, key):
+                return _receipt(settings, draft), 200
+            if storage.get_runtime_value(path, "coach.pending"):
+                raise Conflict("Another delivery is pending")
+            storage.set_runtime_values(
+                path,
+                {
+                    key: {"status": "queued", "remote_hash": version(remote)},
+                    "coach.pending": draft["draft_id"],
+                },
+            )
+            if storage.get_runtime_value(path, "coach.pending") != draft["draft_id"]:
+                raise RuntimeError("Queue unavailable")
+        agent_store.append_audit_event(
+            settings.state_dir, event_type="coach." + action, actor=actor, resource_id=draft["draft_id"]
+        )
+        return _receipt(settings, draft), 202 if action == "garmin" else 200
+
+
+def process_pending(settings, get_client):
+    """Only the Chronicle worker calls Garmin. Never retry an uncertain POST."""
+    from .garmin_sync_queue import deliver_running_workout
+
+    path = settings.processed_log_file
+    draft_id = storage.get_runtime_value(path, "coach.pending")
+    if not draft_id or not settings.enable_coach_garmin_sync or not settings.enable_garmin:
+        return
+    key = "coach.delivery." + draft_id
+    owner = uuid4().hex
+    if not storage.acquire_runtime_lock(path, "coach.send", owner, 600):
+        return
+    try:
+        receipt = storage.get_runtime_value(path, key)
+        if not receipt or storage.get_runtime_value(path, "coach.pending") != draft_id:
+            return
+
+        def record(status, **fields):
+            receipt.update(status=status, **fields)
+            storage.set_runtime_value(path, key, receipt)
+            if storage.get_runtime_value(path, key) != receipt:
+                raise RuntimeError("Delivery checkpoint failed")
+
+        try:
+            draft = _get(settings, draft_id)
+            preview = draft["validation"]["preview"]
+            _validate_date(settings, preview["date_local"])
+            workout = workshop.get_workout_definition(path, preview["workout_code"], initialize=False)
+            if draft["status"] != "applied" or not _attached(path, draft) or not workout:
+                raise Conflict("Plan changed")
+            remote = _remote(path, workout)
+            if version(remote) != receipt["remote_hash"] or (
+                receipt["status"] in ("queued", "uploaded")
+                and time.time() > draft["validation"]["expires"]
+            ):
+                raise Conflict("Approval expired or definition changed")
+            deliver_running_workout(get_client(), preview["date_local"], remote, receipt, record)
+        except (ValueError, KeyError, TypeError):
+            record("needs_review")
+        if receipt["status"] in ("verified", "needs_review"):
+            agent_store.append_audit_event(
+                settings.state_dir,
+                event_type="coach.garmin." + receipt["status"],
+                actor="worker",
+                resource_id=draft_id,
+            )
+            storage.delete_runtime_value(path, "coach.pending")
+    finally:
+        storage.release_runtime_lock(path, "coach.send", owner)

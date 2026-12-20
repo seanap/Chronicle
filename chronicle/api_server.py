@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -13,6 +14,8 @@ from urllib.parse import urlencode
 import requests
 from flask import Flask, redirect, render_template, request
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from coach_service.mcp import web as coach_web
 
 from .activity_pipeline import (
     build_profile_preview_training,
@@ -294,11 +297,11 @@ def _require_agent_control_access(current: Settings, scope: str = "read") -> tup
 
     presented = str(request.headers.get("X-Chronicle-Agent-Key") or "").strip()
     if scope == "write":
-        if write_key and presented == write_key:
+        if write_key and hmac.compare_digest(presented.encode(), write_key.encode()):
             return None
         return {"status": "error", "error": "Write access denied."}, 401
 
-    if presented and presented in {read_key, write_key}:
+    if presented and any(hmac.compare_digest(presented.encode(), key.encode()) for key in (read_key, write_key)):
         return None
     return {"status": "error", "error": "Read access denied."}, 401
 
@@ -379,7 +382,8 @@ def _agent_control_capabilities(current: Settings) -> dict[str, Any]:
     return {
         "protocol_version": COMPANION_PROTOCOL_VERSION,
         "base_url": _agent_control_base_url(current),
-        "resources": ["templates", "profiles", "workouts", "plans", "drafts", "jobs", "audit"],
+        "resources": ["templates", "profiles", "workouts", "plans", "drafts", "jobs", "audit"]
+        + (["coach"] if current.enable_coach else []),
         "tasks": ["template_customize", "plan_next_week", "bundle_create"],
         "apply_requires_write_key": True,
     }
@@ -3689,6 +3693,65 @@ def agent_control_capabilities_get() -> tuple[dict, int]:
     if access_error is not None:
         return access_error
     return {"status": "ok", "capabilities": _agent_control_capabilities(current)}, 200
+
+
+def _coach_request(scope: str = "read"):
+    current = _effective_settings()
+    if not current.enable_coach or not current.enable_agent_control_api:
+        return current, None, ({"error": "Coach disabled"}, 404)
+    # Even a local reverse proxy must present a configured Chronicle key.
+    if not (current.agent_control_read_api_key or current.agent_control_write_api_key):
+        return current, None, ({"error": "Agent access not configured"}, 503)
+    if scope == "write" and (
+        not current.agent_control_write_api_key
+        or current.agent_control_write_api_key == current.agent_control_read_api_key
+    ):
+        return current, None, ({"error": "Configure a distinct write key"}, 403)
+    access_error = _require_agent_control_access(current, scope=scope)
+    if access_error is not None:
+        return current, None, access_error
+    if request.mimetype != "application/json":
+        return current, None, ({"error": "Expected application/json"}, 415)
+    from coach_service.engine import MAX_REQUEST, strict_json
+
+    if request.content_length is None or not 0 < request.content_length <= MAX_REQUEST:
+        return current, None, ({"error": "Invalid request size"}, 413)
+    try:
+        return current, strict_json(request.get_data(cache=False)), None
+    except (ValueError, RecursionError, UnicodeError):
+        return current, None, ({"error": "Invalid JSON object"}, 400)
+
+
+@app.after_request
+def _coach_cache_policy(response):
+    if request.path.startswith("/agent-control/coach/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+app.register_blueprint(coach_web)
+
+
+@app.post("/agent-control/coach/query")
+def agent_control_coach_query():
+    current, query, error = _coach_request()
+    if error:
+        return error
+    from coach_service.api import invoke
+    from coach_service.store import compact
+
+    payload, status = invoke(current, "query", query, _agent_control_actor())
+    return app.response_class(compact(payload), status=status, mimetype="application/json")
+
+
+@app.post("/agent-control/coach/<any(preview,apply,garmin,status):action>")
+def agent_control_coach_action(action):
+    current, body, error = _coach_request("write" if action in ("apply", "garmin") else "read")
+    if error:
+        return error
+    from coach_service.api import invoke
+
+    return invoke(current, action, body, _agent_control_actor())
 
 
 @app.get("/agent-control/templates/active")

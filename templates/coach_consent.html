@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Connect ChatGPT to Chronicle</title>
+  <style>
+    body { color: #193a33; background: #f4f6ef; font: 1rem/1.55 system-ui,sans-serif; margin: 0; }
+    main { max-width: 31rem; margin: 8vh auto; padding: 2rem; }
+    h1 { font-size: 1.8rem; line-height: 1.2; }
+    input,button { font: inherit; padding: .65rem; border: 1px solid #487264; border-radius: .35rem; }
+    input { display: block; width: 100%; box-sizing: border-box; margin: .5rem 0 1rem; }
+    button { cursor: pointer; background: #174c40; color: white; padding-inline: 1.3rem; }
+    button:last-child { background: transparent; color: #174c40; margin-left: .6rem; }
+  </style>
+</head>
+<body>
+<main>
+  <strong>Chronicle</strong>
+  <h1>Connect ChatGPT to your training log?</h1>
+  <p>ChatGPT can read running metrics and planned sessions and prepare workout previews.</p>
+  {% if write %}
+  <p><strong>Write access requested.</strong> This connection can also save sessions and request Garmin delivery when enabled. Grant this only to your own private ChatGPT connection.</p>
+  {% endif %}
+  <p>Only continue if you started this request from ChatGPT. Enter your Chronicle agent key on this page. Keep it out of chat.</p>
+  <form method="post" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label for="key">Chronicle {{ 'write' if write else 'read' }} key</label>
+    <input id="key" name="key" type="password" required minlength="32" autocomplete="off">
+    <button name="decision" value="allow">Allow access</button>
+    <button name="decision" value="deny" formnovalidate>Cancel</button>
+  </form>
+</main>
+</body>
+</html>

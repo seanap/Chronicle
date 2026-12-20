@@ -1,0 +1,20 @@
+# Optional example for an existing Caddy on the Docker host.
+# Replace the example hostname and match the private API port.
+chronicle.example.invalid {
+	header Strict-Transport-Security "max-age=31536000"
+	@coach path /mcp /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/mcp /.well-known/oauth-authorization-server /oauth/register /oauth/authorize /oauth/token
+	handle @coach {
+		request_body {
+			max_size 16KB
+		}
+		reverse_proxy 127.0.0.1:1609 {
+			header_up Host {host}
+			header_up X-Forwarded-Proto https
+			header_up -X-Chronicle-Agent-Key
+			header_up -X-Chronicle-Agent-Actor
+		}
+	}
+	handle {
+		respond 404
+	}
+}

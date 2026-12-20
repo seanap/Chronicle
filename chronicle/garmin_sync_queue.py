@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from .storage import get_plan_setting, set_plan_setting
+from .workout_workshop import resolve_workout_target_reference
 
 PLAN_GARMIN_SYNC_SETTINGS_KEY = "garmin_sync.requests"
 PLAN_GARMIN_WORKOUTS_SETTINGS_KEY = "garmin_sync.workouts"
@@ -13,6 +15,148 @@ PLAN_GARMIN_CALENDAR_SETTINGS_KEY = "garmin_sync.calendar_entries"
 ACTIVE_GARMIN_SYNC_STATUSES = {"pending", "in-progress"}
 GARMIN_SYNC_CREATE_PHASE_CODES = {"workout_created", "workout_exists"}
 GARMIN_SYNC_SCHEDULE_PHASE_CODES = {"calendar_scheduled", "calendar_exists"}
+
+
+def build_running_workout(workout, goal):
+    """Translate a validated Chronicle definition to Garmin running step DTOs."""
+    if workout.get("workout_type") != "run":
+        raise ValueError("Only structured runs are supported")
+    kinds = {
+        "warmup": (1, "warmup"),
+        "cooldown": (2, "cooldown"),
+        "run": (3, "interval"),
+        "recovery": (4, "recovery"),
+        "rest": (5, "rest"),
+    }
+    steps = []
+
+    def add(items, depth=0):
+        if depth > 2 or not items:
+            raise ValueError("Invalid repeat structure")
+        for item in items:
+            if item.get("kind") == "repeat":
+                count = item["count"]
+                if type(count) is not int or not 1 <= count <= 30:
+                    raise ValueError("Invalid repeat count")
+                for _ in range(count):
+                    add(item["steps"], depth + 1)
+                continue
+            if len(steps) >= 50 or item.get("step_type") not in kinds:
+                raise ValueError("Unsupported step or more than 50 expanded steps")
+            match = re.fullmatch(
+                r"(\d+(?:\.\d+)?)\s*(s|sec|min|m|mi|km)", item["duration"].strip().lower()
+            )
+            if not match:
+                raise ValueError("Use seconds, minutes, metres, kilometres or miles")
+            amount, unit = match.groups()
+            value = (
+                float(amount) * {"s": 1, "sec": 1, "min": 60, "m": 1, "km": 1000, "mi": 1609.344}[unit]
+            )
+            timed = unit in ("s", "sec", "min")
+            if not 0 < value <= (86400 if timed else 200000):
+                raise ValueError("Duration outside bounds")
+            kind, name = kinds[item["step_type"]]
+            step = {
+                "type": "ExecutableStepDTO",
+                "stepOrder": len(steps) + 1,
+                "stepType": {"stepTypeId": kind, "stepTypeKey": name, "displayOrder": kind},
+                "endCondition": {
+                    "conditionTypeId": 2 if timed else 1,
+                    "conditionTypeKey": "time" if timed else "distance",
+                    "displayOrder": 2 if timed else 1,
+                    "displayable": True,
+                },
+                "endConditionValue": value,
+                "targetType": {
+                    "workoutTargetTypeId": 1,
+                    "workoutTargetTypeKey": "no.target",
+                    "displayOrder": 1,
+                },
+            }
+            if item.get("target"):
+                target = resolve_workout_target_reference(item["target"], goal) or {}
+                resolved = target.get("garmin_target", {})
+                if resolved.get("target_type") == "heart_rate_zone" and re.fullmatch(
+                    r"Z[1-5]", resolved["zone"]
+                ):
+                    step.update(
+                        targetType={
+                            "workoutTargetTypeId": 4,
+                            "workoutTargetTypeKey": "heart.rate.zone",
+                            "displayOrder": 4,
+                        },
+                        zoneNumber=int(resolved["zone"][1]),
+                    )
+                elif resolved.get("target_type") == "pace":
+                    step.update(
+                        targetType={
+                            "workoutTargetTypeId": 5,
+                            "workoutTargetTypeKey": "speed.zone",
+                            "displayOrder": 5,
+                        },
+                        targetValueOne=1609.344 / resolved["slow_seconds_per_mile"],
+                        targetValueTwo=1609.344 / resolved["fast_seconds_per_mile"],
+                    )
+                else:
+                    raise ValueError("Target cannot be translated safely")
+            steps.append(step)
+
+    add(workout.get("structured_steps"))
+    sport = {"sportTypeId": 1, "sportTypeKey": "running", "displayOrder": 1}
+    return {
+        "workoutName": workout["label"],
+        "sportType": sport,
+        "workoutSegments": [{"segmentOrder": 1, "sportType": sport, "workoutSteps": steps}],
+    }
+
+
+def deliver_running_workout(client, date_local, payload, receipt, record):
+    """Checkpoint before each POST. Only a matching remote readback confirms delivery."""
+    if receipt["status"] in ("verified", "needs_review"):
+        return
+    if receipt["status"] == "uploading":
+        record("needs_review")
+        return
+    if receipt["status"] == "queued":
+        record("uploading")
+        try:
+            result = client.upload_workout(payload)
+            remote_id = int(result["workoutId"])
+            if remote_id <= 0:
+                raise ValueError()
+        except Exception:
+            record("needs_review")
+            return
+        record("uploaded", workout_id=remote_id)
+    if receipt["status"] == "uploaded":
+        record("scheduling")
+        try:
+            client.schedule_workout(receipt["workout_id"], date_local)
+        except Exception:
+            # A timeout can occur after a successful schedule. Read back only.
+            pass
+    if receipt["status"] not in ("scheduling", "verifying"):
+        raise ValueError("Unknown checkpoint")
+    attempts = receipt.get("checks", 0) + 1
+    record("verifying", checks=attempts)
+    try:
+        day = datetime.fromisoformat(date_local)
+        calendar = client.get_scheduled_workouts(day.year, day.month)
+        items = calendar.get("calendarItems", []) if isinstance(calendar, dict) else calendar
+        matches = [
+            item
+            for item in items
+            if isinstance(item, dict)
+            and item.get("date") == date_local
+            and str(item.get("workoutId") or (item.get("workout") or {}).get("workoutId"))
+            == str(receipt["workout_id"])
+        ]
+    except Exception:
+        matches = []
+    if len(matches) == 1:
+        record("verified")
+    elif len(matches) > 1 or attempts >= 3:
+        record("needs_review")
 
 
 def _utc_now_iso() -> str:

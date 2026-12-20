@@ -21,6 +21,9 @@ This app is a self-hosted Docker web app, Requires a Strava and Garmin account, 
 - Plan and wargame your next sessions.  
   - yaml Workout Builder  
   - Send to your garmin watch workout calendar.  
+- [Chronicle Coach](docs/COACH.md) provides running analytics and separately approved Plan
+  and Garmin actions through [SentinelX in ChatGPT](docs/COACH_SENTINELX.md).
+  [Deploy with Dockge](docs/COACH_DEPLOYMENT.md).
 
 ## Pages:
   - `View` (`/dashboard`) for long-term trends.  

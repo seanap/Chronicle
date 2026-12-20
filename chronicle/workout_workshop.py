@@ -908,9 +908,10 @@ def _seed_sample_workouts(path: Path) -> None:
         _write_yaml_file(target, _workout_record_for_yaml(record))
 
 
-def list_workout_definitions(path: Path) -> list[dict[str, Any]]:
-    _migrate_legacy_definitions(path)
-    _seed_sample_workouts(path)
+def list_workout_definitions(path: Path, *, initialize: bool = True) -> list[dict[str, Any]]:
+    if initialize:
+        _migrate_legacy_definitions(path)
+        _seed_sample_workouts(path)
     root = _workout_definitions_dir(path)
     if not root.exists():
         return []
@@ -958,11 +959,11 @@ def list_workout_definitions(path: Path) -> list[dict[str, Any]]:
     return records
 
 
-def get_workout_definition(path: Path, workout_id: str) -> dict[str, Any] | None:
+def get_workout_definition(path: Path, workout_id: str, *, initialize: bool = True) -> dict[str, Any] | None:
     target = _normalize_workout_id(workout_id)
     if not target:
         return None
-    for workout in list_workout_definitions(path):
+    for workout in list_workout_definitions(path, initialize=initialize):
         if str(workout.get("workout_id") or "") == target:
             return workout
     return None

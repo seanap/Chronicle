@@ -1,0 +1,49 @@
+[Unit]
+Description=SentinelX agent restricted to Chronicle Coach
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/sentinelx/identity.json
+
+[Service]
+Type=simple
+User=sentinelx
+Group=sentinelx
+UMask=0077
+WorkingDirectory=/var/lib/sentinelx
+StateDirectory=sentinelx
+StateDirectoryMode=0700
+ExecStartPre=/opt/sentinelx-cloud-core/venv/bin/python -IB /opt/sentinelx-cloud-core/check_policy.py
+ExecStart=/opt/sentinelx-cloud-core/venv/bin/python -IB -m sentinelx_core --config /etc/sentinelx/config.yaml --identity /etc/sentinelx/identity.json
+Restart=on-failure
+RestartSec=15s
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+InaccessiblePaths=-/run/docker.sock -/run/containerd -/var/lib/docker -/opt/stacks
+ReadOnlyPaths=/var/lib/chronicle-coach
+# Block homelab and metadata networks. Use the local systemd-resolved stub.
+IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
+IPAddressAllow=127.0.0.53/32 127.0.0.54/32
+TasksMax=32
+MemoryMax=192M
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,12 @@
+# Merge into the existing worker. Only the worker sees the dedicated socket mount.
+services:
+  chronicle-worker:
+    environment:
+      ENABLE_COACH: "true"
+      COACH_SENTINEL_UID: "${COACH_SENTINEL_UID:?Set the dedicated agent user numeric uid}"
+    volumes:
+      - type: bind
+        source: /var/lib/chronicle-coach
+        target: /run/chronicle-coach
+        bind:
+          create_host_path: false

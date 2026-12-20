@@ -3987,6 +3987,7 @@ def run_once(force_update: bool = False, activity_id: int | None = None) -> dict
         _persist_cycle_service_state(settings, service_state)
         return {"status": "locked", "lock_owner": current_owner}
 
+    garmin_client = None
     try:
         logger.info("Starting update cycle.")
         write_config_snapshot(
@@ -4167,6 +4168,13 @@ def run_once(force_update: bool = False, activity_id: int | None = None) -> dict
                 cache_key=f"garmin.activity_match:{selected_activity_id}",
                 cache_ttl_seconds=settings.service_cache_ttl_seconds,
             )
+        if settings.enable_coach and matched_garmin_activity:
+            try:
+                from coach_service.garmin_hook import export_run
+
+                export_run(garmin_client, matched_garmin_activity, root=settings.state_dir / "coach" / "inbox")
+            except Exception as exc:
+                logger.warning("Optional Coach queue unavailable (%s)", type(exc).__name__)
         training = _get_garmin_metrics(
             garmin_client,
             reference_activity=matched_garmin_activity if isinstance(matched_garmin_activity, dict) else None,
@@ -4450,6 +4458,14 @@ def run_once(force_update: bool = False, activity_id: int | None = None) -> dict
         )
         raise
     finally:
+        if settings.enable_coach and garmin_client is not None:
+            # Only hand off this client after the pipeline is finished with it.
+            try:
+                from coach_service.garmin_hook import offer_client
+
+                offer_client(garmin_client)
+            except Exception as exc:
+                logger.warning("Optional Coach client handoff unavailable (%s)", type(exc).__name__)
         service_state["ended_at_utc"] = datetime.now(timezone.utc).isoformat()
         _persist_cycle_service_state(settings, service_state)
         release_runtime_lock(

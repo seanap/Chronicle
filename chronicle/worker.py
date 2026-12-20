@@ -151,6 +151,19 @@ def main() -> None:
         local_tz = ZoneInfo("UTC")
 
     logger.info("Worker started with poll interval: %ss", interval)
+    if settings.enable_coach:
+        try:
+            from coach_service.garmin_hook import start_exporter
+
+            start_exporter(settings)
+        except Exception as exc:
+            logger.warning("Optional Coach exporter unavailable (%s)", type(exc).__name__)
+        try:
+            from coach_service.local_api import start_local_api
+
+            start_local_api(settings)
+        except Exception as exc:
+            logger.error("Coach local socket unavailable (%s), check uid and directory", type(exc).__name__)
     set_runtime_values(
         settings.processed_log_file,
         {

@@ -12,7 +12,13 @@ RUN apt-get update \
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 
-COPY . /app
+COPY chronicle/*.py /app/chronicle/
+COPY chronicle/stat_modules/*.py /app/chronicle/stat_modules/
+COPY coach_service/*.py /app/coach_service/
+COPY static/ /app/static/
+COPY templates/*.html /app/templates/
+COPY ai/chronicle_companion/prompts/*.md /app/ai/chronicle_companion/prompts/
+COPY ai/editor_assistant/SYSTEM_PROMPT.md /app/ai/editor_assistant/
 RUN mkdir -p /app/state
 
 CMD ["python", "-m", "chronicle.worker"]

@@ -2562,7 +2562,7 @@ def get_template_profile_document(settings: Settings, profile_id: str) -> dict[s
     return {
         "profile": profile,
         "yaml_text": yaml_text,
-        "source_path": str(path),
+        "source_path": path.as_posix(),
         "read_only": bool(profile.get("is_builtin")),
         "storage_format": "yaml",
         "invalid": bool(profile.get("invalid")),

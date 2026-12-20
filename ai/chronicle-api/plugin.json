@@ -1,0 +1,20 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "chronicle-api",
+  "version": "0.4.0",
+  "description": "Use an existing SentinelX connection to ask Chronicle about runs, compare efforts and plan approved workouts.",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Chronicle Coach",
+        "shortDescription": "Analyze runs and plan workouts with Chronicle",
+        "defaultPrompt": [
+          "How was my run this morning?",
+          "Compare my recent hill strides with six months ago.",
+          "Preview a workout for my next open day. Wait for approval to save it."
+        ],
+        "brandColor": "#174C40"
+      }
+    }
+  }
+}

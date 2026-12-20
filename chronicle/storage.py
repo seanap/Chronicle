@@ -6,6 +6,8 @@ import os
 import sqlite3
 import threading
 import uuid
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -78,16 +80,18 @@ def _parse_utc(raw: Any) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
-def _connect_runtime_db(path: Path) -> sqlite3.Connection:
+@contextmanager
+def _connect_runtime_db(path: Path) -> Iterator[sqlite3.Connection]:
     db_path = _runtime_db_path(path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path, timeout=30)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("PRAGMA synchronous=NORMAL;")
-    conn.execute("PRAGMA foreign_keys=ON;")
-    _ensure_runtime_schema(db_path, conn)
-    return conn
+    # sqlite3's own context manager ends the transaction but leaves the file open.
+    with closing(sqlite3.connect(db_path, timeout=30)) as conn, conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        _ensure_runtime_schema(db_path, conn)
+        yield conn
 
 
 def _schema_cache_key(db_path: Path) -> str:

@@ -1,0 +1,97 @@
+# Complete capability policy for a DEDICATED SentinelX agent (0.23.65).
+# Do not merge with a general-purpose host policy. No credentials here.
+exec_mode: strict
+allowed_commands: []
+services: {}
+locations: {}
+playbooks: {}
+file_ops:
+  paths: []
+disabled_ops:
+  - exec
+  - service
+  - restart
+  - script_run
+  - edit
+  - edit_upload_init
+  - edit_upload_file
+  - edit_upload_complete
+  - upload_file
+  - upload_init
+  - upload_chunk
+  - upload_complete
+  - file_export_init
+  - file_export_chunk
+  - file_export_complete
+  - read
+  - list
+  - search
+  - project_snapshot
+  - git
+  - read_audit
+  - move
+  - copy
+  - delete
+  - chmod
+  - chown
+local_apis:
+  chronicle:
+    transport: unix
+    protocol: jsonrpc
+    path: /var/lib/chronicle-coach/coach.sock
+    timeout_s: 12
+    actions:
+      query:
+        method: chronicle.query
+        description: >-
+          Read personal Chronicle running analytics. Send flat params with op.
+          Start with capabilities for actual operations and enabled actions.
+          Use brief for today, progress for economy, hill_history for strides,
+          peak for mile evidence. Add topic to capabilities for syntax. No secrets.
+        params:
+          type: object
+          required: [op]
+          properties:
+            op: {type: string, description: "Chronicle operation e.g. capabilities"}
+            topic: {type: string, description: "Operation to describe with capabilities"}
+          additionalProperties: true
+      preview:
+        method: chronicle.preview
+        description: >-
+          Save a 30-minute running workout draft only when enabled. Use workout_code
+          OR workout with label and steps. Show the exact preview before applying.
+        params:
+          type: object
+          required: [date_local, planned_miles]
+          properties:
+            date_local: {type: string, format: date}
+            planned_miles: {type: number}
+            workout_code: {type: string}
+            workout:
+              type: object
+              description: "label plus steps, e.g. [{type: run, duration: 400m, repeat: 4, recovery: 60s, target: H(z2)}]"
+          additionalProperties: false
+      status:
+        method: chronicle.status
+        description: "Check saved workout and Garmin delivery. Only verified means confirmed on the remote calendar."
+        params:
+          type: object
+          required: [draft_id]
+          properties:
+            draft_id: {type: string}
+          additionalProperties: false
+      apply:
+        method: chronicle.apply
+        description: "Append the preview to Chronicle Plan only after explicit approval of the exact draft. No Garmin send."
+        params: &approval
+          type: object
+          required: [draft_id, version, confirmed]
+          properties:
+            draft_id: {type: string}
+            version: {type: string}
+            confirmed: {type: boolean, const: true}
+          additionalProperties: false
+      garmin:
+        method: chronicle.garmin
+        description: "Only after separate user approval send an applied workout to the Garmin calendar. Check status afterward."
+        params: *approval

@@ -207,6 +207,8 @@ class Settings:
     enable_agent_control_api: bool
     agent_control_read_api_key: str | None
     agent_control_write_api_key: str | None
+    enable_coach: bool = False
+    enable_coach_garmin_sync: bool = False
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -379,6 +381,8 @@ class Settings:
             enable_agent_control_api=_bool_env("ENABLE_AGENT_CONTROL_API", False, getenv=env_with_setup_overrides),
             agent_control_read_api_key=_optional_str_env("AGENT_CONTROL_READ_API_KEY", getenv=env_with_setup_overrides),
             agent_control_write_api_key=_optional_str_env("AGENT_CONTROL_WRITE_API_KEY", getenv=env_with_setup_overrides),
+            enable_coach=_bool_env("ENABLE_COACH", False, getenv=env_with_setup_overrides),
+            enable_coach_garmin_sync=_bool_env("ENABLE_COACH_GARMIN_SYNC", False, getenv=env_with_setup_overrides),
         )
 
     def validate(self) -> None:
