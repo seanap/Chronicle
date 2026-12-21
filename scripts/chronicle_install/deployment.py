@@ -162,19 +162,17 @@ def compose(home, c, *args, **options):
 
 
 def local_image(ref, platform_name, role):
-    fmt = (
-        '{{.Id}}|{{.Os}}|{{.Architecture}}|{{index .Config.Labels "org.chronicle.'
-        + role
-        + '"}}|{{index .Config.Labels "org.opencontainers.image.revision"}}|{{join .RepoDigests ","}}'
-    )
-    row = output("image", "inspect", "--format", fmt, ref, check=False).split("|")
-    need(len(row) == 6, "image_missing", "Pull the recorded release digest on this engine.")
+    raw = output("image", "inspect", ref, check=False)
+    need(raw, "image_missing", "Pull the recorded release digest on this engine.")
+    obj = json.loads(raw)[0]
+    labels = obj["Config"].get("Labels") or {}
     need(
-        row[1:4] == ["linux", platform_name, "1"],
+        obj["Os"] == "linux" and obj["Architecture"] == platform_name
+        and labels.get("org.chronicle." + role) == "1",
         "incompatible_image",
         "Use a published Chronicle installer release matching the Docker CPU.",
     )
-    return row[0], row[4], row[5].split(",")
+    return obj["Id"], labels.get("org.opencontainers.image.revision", ""), obj.get("RepoDigests") or []
 
 
 def resolve(ref, arch, role="install", local=False):
@@ -241,7 +239,7 @@ def owned(c):
 
 def volume(c, key, create=False):
     name = volumes(c)[key]
-    fmt = '{{index .Labels "' + LABEL + '"}}|{{.Driver}}|{{len .Options}}'
+    fmt = '{{index .Labels "' + LABEL + '"}}|{{.Driver}}|{{if .Options}}{{len .Options}}{{else}}0{{end}}'
     marker = output("volume", "inspect", "--format", fmt, name, check=False)
     if not marker and create:
         docker("volume", "create", "--label", LABEL + "=" + c["project"], name)
