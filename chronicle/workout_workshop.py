@@ -728,6 +728,17 @@ def _parse_garmin_workout_payload(
             raise ValueError("Workout YAML must define steps under workout.steps or a single named workout key.")
         step_name = str(dynamic_keys[0] or "").strip()
         raw_steps = workout_payload.get(dynamic_keys[0])
+    if workout_type=="strength" and isinstance(raw_steps,list) and any(isinstance(x,dict) and ("exercise" in x or "superset" in x) for x in raw_steps):
+        from .strength import expand
+        expanded=expand(raw_steps)
+        label=_normalize_workout_label(step_name,fallback=str(workout_name or workout_id or "Strength"))
+        code=_normalize_workout_id(payload.get("workout_id") or workout_id or label)
+        if not code:raise ValueError("Invalid strength ID")
+        summary=f"Strength · {sum('exercise' in x for x in expanded)} sets"
+        return dict(workout_id=code,workout_code=code,label=label,title=label,library=_normalize_workout_library(payload.get("library")),
+            workout_type="strength",run_type_default="Strength",shorthand=summary,structure=summary,parsed_shorthand=[],
+            structured_steps=deepcopy(raw_steps),strength=True,tags=_normalize_tags(payload.get("tags")),notes=str(payload.get("notes") or ""),
+            source_workout_id=_normalize_workout_id(payload.get("source_workout_id")))
     steps = _parse_structured_steps(raw_steps)
     label = _normalize_workout_label(step_name, fallback=str(workout_name or workout_id or "Workout"))
     target_id = _normalize_workout_id(payload.get("workout_id") or workout_id or label)
@@ -754,6 +765,8 @@ def _parse_garmin_workout_payload(
 
 def _workout_record_for_yaml(record: dict[str, Any]) -> dict[str, Any]:
     structured_steps = record.get("structured_steps")
+    if record.get("strength"):
+        return dict(library=record["library"],run_type_default="Strength",workout=dict(type="Strength",name=record["label"],steps=structured_steps),tags=record.get("tags",[]),notes=record.get("notes",""))
     if not isinstance(structured_steps, list) or not structured_steps:
         shorthand = str(record.get("shorthand") or "").strip()
         structured_steps = _structured_steps_from_shorthand(shorthand) if shorthand else []

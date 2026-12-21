@@ -2,6 +2,10 @@
 
 Use this path with an existing SentinelX account and the Linux host running Chronicle. ChatGPT calls one named endpoint. The existing worker answers from Chronicle's own state using the same API as the HTTP routes. The worker indexes Garmin records and processes approved deliveries. A public Chronicle URL, extra provider OAuth grants, Drive, a separate analytics container and an OpenAI API key are all optional or unnecessary.
 
+## Strength
+
+Use `{"op":"exercises","search":"bench press"}` to discover the installed Garmin catalog, exercise IDs and a sample. Use action preview with date_local, planned_miles 0 and workout type strength. Use reps or seconds, kg, instructions and sets. rest_s separates rounds. Insert an explicit rest step between exercises. Apply and Garmin delivery still require separate authorization. The optional authorization value original_request records a caller assertion only.
+
 ## Start a chat
 
 Select SentinelX in ChatGPT. Substitute your host name for `docker` if needed.

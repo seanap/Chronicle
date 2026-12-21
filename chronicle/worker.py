@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import logging
-import time
+import os
+import signal
+import threading
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -50,7 +52,7 @@ def _seconds_until_quiet_end(
 def _should_refresh_dashboard(result: object) -> bool:
     if not isinstance(result, dict):
         return False
-    return str(result.get("status") or "").strip().lower() == "updated"
+    return str(result.get("status") or "").strip().lower() in {"updated", "indexed"}
 
 
 def _activity_detection_runtime_updates(
@@ -68,7 +70,7 @@ def _activity_detection_runtime_updates(
         return updates
 
     raw_status = str(result.get("status") or "").strip().lower()
-    if raw_status == "updated":
+    if raw_status in {"updated", "indexed"}:
         updates["worker.activity_detection.status"] = "new_activity_detected"
         updates["worker.activity_detection.new_activity_available"] = True
         updates["worker.activity_detection.last_detected_at_utc"] = now_iso
@@ -143,6 +145,10 @@ def main() -> None:
         format="%(asctime)s - %(levelname)s - %(message)s",
     )
 
+    # A container's PID 1 ignores default SIGTERM. Wake sleeping workers
+    # promptly so Compose can quiesce the state directory for a backup.
+    stopping = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stopping.set())
     interval = settings.poll_interval_seconds
     try:
         local_tz = ZoneInfo(settings.timezone)
@@ -170,8 +176,10 @@ def main() -> None:
             "worker.started_at_utc": datetime.now(timezone.utc).isoformat(),
         },
     )
+    # A Garmin-only installation has no Strava dashboard to warm or poll.
+    configured = settings.has_strava
     try:
-        warm_payload = ensure_dashboard_cache_warm(settings)
+        warm_payload = ensure_dashboard_cache_warm(settings) if configured else {}
         warm_count = len(warm_payload.get("activities", [])) if isinstance(warm_payload, dict) else 0
         set_runtime_values(
             settings.processed_log_file,
@@ -197,7 +205,7 @@ def main() -> None:
             local_tz,
         )
 
-    while True:
+    while not stopping.is_set():
         now_utc = datetime.now(timezone.utc)
         set_worker_heartbeat(settings.processed_log_file, now_utc)
         requeued_expired = requeue_expired_jobs(settings.processed_log_file, now_utc=now_utc)
@@ -211,6 +219,10 @@ def main() -> None:
                 },
             )
         _maybe_cleanup_runtime_state(settings, now_utc=now_utc)
+        if not Settings.from_env().has_strava:
+            set_runtime_values(settings.processed_log_file, {"worker.state": "waiting_for_strava"})
+            stopping.wait(min(interval, 60))
+            continue
         now_local = datetime.now(local_tz)
         if settings.enable_quiet_hours and _in_quiet_hours(
             now_local.hour,
@@ -234,7 +246,7 @@ def main() -> None:
                     "worker.next_wake_utc": (now_utc + timedelta(seconds=sleep_seconds)).isoformat(),
                 },
             )
-            time.sleep(sleep_seconds)
+            stopping.wait(min(sleep_seconds, max(15, settings.worker_health_max_age_seconds // 2)))
             continue
 
         try:
@@ -256,7 +268,7 @@ def main() -> None:
                 settings.processed_log_file,
                 {"worker.last_success_at_utc": datetime.now(timezone.utc).isoformat()},
             )
-            logger.info("Cycle result: %s", result)
+            logger.info("Cycle status: %s", result.get("status", "unknown") if isinstance(result, dict) else "unknown")
         except Exception as exc:
             set_runtime_values(
                 settings.processed_log_file,
@@ -265,7 +277,10 @@ def main() -> None:
                     "worker.last_error_at_utc": datetime.now(timezone.utc).isoformat(),
                 },
             )
-            logger.exception("Worker cycle failed.")
+            if os.getenv("CHRONICLE_MANAGED") == "true":
+                logger.error("Worker cycle failed (%s)", type(exc).__name__)
+            else:
+                logger.exception("Worker cycle failed.")
         finally:
             set_runtime_values(
                 settings.processed_log_file,
@@ -274,7 +289,7 @@ def main() -> None:
                     "worker.next_wake_utc": (datetime.now(timezone.utc) + timedelta(seconds=interval)).isoformat(),
                 },
             )
-        time.sleep(interval)
+        stopping.wait(interval)
 
 
 if __name__ == "__main__":

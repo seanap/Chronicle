@@ -91,10 +91,16 @@ def _steps(items, *, grouped=False):
 
 
 def _new_workout(spec):
-    _keys(spec, {"label", "steps"})
+    _keys(spec, {"label", "steps"}, {"type"})
     label = spec["label"]
     if not isinstance(label, str) or not re.fullmatch(r"[\w ,.()+-]{1,60}", label) or not label.strip():
         raise ValueError("Invalid workout label")
+    if spec.get("type") == "strength":
+        text = yaml.safe_dump({"workout_id":"coach-"+version(spec)[:16], "run_type_default":"Strength",
+            "workout":{"type":"Strength","name":label,"steps":spec["steps"]}}, sort_keys=False)
+        return workshop.parse_workout_yaml_document(text),text
+    if spec.get("type","run")!="run":
+        raise ValueError("Expected run or strength")
     steps = _steps(spec["steps"])
     code = "coach-" + version(spec)[:16]
     text = yaml.safe_dump(
@@ -114,17 +120,24 @@ def _definition(path, body):
     else:
         workout = workshop.get_workout_definition(path, _code(body["workout_code"]), initialize=False)
         text = None
-    if not workout or workout.get("invalid") or workout.get("workout_type") != "run":
-        raise ValueError("A valid running workout is required")
+    if not workout or workout.get("invalid") or workout.get("workout_type") not in {"run","strength"}:
+        raise ValueError("A valid running or strength workout is required")
     return workout, text
 
 
 def _remote(path, workout):
+    if workout.get("workout_type") == "strength":
+        from .strength import payload
+        return payload(workout)
     goal = storage.get_plan_setting(path, "pace_workshop.marathon_goal", DEFAULT_MARATHON_GOAL)
     return build_running_workout(workout, goal)
 
 
 def workout_details(path, workout, remote):
+    if workout.get("workout_type")=="strength":
+        return dict(label=workout["label"],type="strength",steps=workout["structured_steps"],
+            garmin_steps=len(remote["workoutSegments"][0]["workoutSteps"]),
+            target_units="kg, seconds, reps. rest_s between rounds only. Estimated time assumes 3 s/rep.")
     goal = storage.get_plan_setting(path, "pace_workshop.marathon_goal", DEFAULT_MARATHON_GOAL)
     resolved = workshop.collect_workout_target_references(workout, goal)
     return {
@@ -159,11 +172,12 @@ def _draft(settings, body, actor):
         raise ValueError("Provide either an existing code or new workout")
     date = body["date_local"]
     _validate_date(settings, date)
-    miles = body["planned_miles"]
-    if type(miles) not in (int, float) or not math.isfinite(miles) or not 0.01 <= miles <= 200:
-        raise ValueError("Invalid planned miles")
     path = settings.processed_log_file
     workout, _ = _definition(path, body)
+    miles = body["planned_miles"]
+    strength = workout["workout_type"]=="strength"
+    if type(miles) not in (int, float) or not math.isfinite(miles) or (miles != 0 if strength else not 0.01 <= miles <= 200):
+        raise ValueError("Strength requires zero miles. Runs require positive mileage.")
     remote = _remote(path, workout)
     with storage._connect_runtime_db(path) as conn:
         conn.execute("BEGIN")
@@ -250,13 +264,14 @@ def _append(settings, draft, workout, text):
             raise Conflict("Plan changed. Preview again")
         if text and not existing:
             workshop.create_workout_definition_from_yaml(path, yaml_text=text)
+        kind = "Strength" if workout["workout_type"]=="strength" else "SOS"
         # Preserve existing IDs, actuals, source activities, completion and private notes.
         conn.execute(
             """INSERT INTO plan_days (date_local,timezone,run_type,planned_total_miles,updated_at_utc)
-                        VALUES(?,?,'SOS',?,?) ON CONFLICT(date_local) DO UPDATE SET
+                        VALUES(?,?,?,?,?) ON CONFLICT(date_local) DO UPDATE SET
                         planned_total_miles=excluded.planned_total_miles,
                         run_type=coalesce(plan_days.run_type,excluded.run_type),updated_at_utc=excluded.updated_at_utc""",
-            (date, settings.timezone, draft["validation"]["preview"]["new_total_miles"], now),
+            (date, settings.timezone, kind, draft["validation"]["preview"]["new_total_miles"], now),
         )
         ordinal = max([s["ordinal"] for s in sessions] + [0]) + 1
         carry = draft["validation"]["preview"]["preserved_day_only_miles"]
@@ -271,12 +286,13 @@ def _append(settings, draft, workout, text):
             ordinal += 1
         conn.execute(
             """INSERT INTO plan_sessions (session_id,date_local,ordinal,planned_miles,
-                        run_type,workout_code,updated_at_utc) VALUES(?,?,?,?,'SOS',?,?)""",
+                        run_type,workout_code,updated_at_utc) VALUES(?,?,?,?,?,?,?)""",
             (
                 session_id,
                 date,
                 ordinal,
                 body["planned_miles"],
+                kind,
                 code,
                 now,
             ),
@@ -327,7 +343,10 @@ def dispatch(settings, action, body, actor):
         return _receipt(settings, _get(settings, body["draft_id"])), 200
     if action not in ("apply", "garmin"):
         raise ValueError()
-    _keys(body, {"draft_id", "version", "confirmed"})
+    _keys(body, {"draft_id", "version", "confirmed"}, {"authorization"})
+    consent = body.get("authorization","followup")
+    if consent not in ("original_request","followup"):
+        raise ValueError("Invalid authorization source")
     if body["confirmed"] is not True:
         raise ValueError("Explicit confirmation required")
     path = settings.processed_log_file
@@ -385,7 +404,7 @@ def dispatch(settings, action, body, actor):
             if storage.get_runtime_value(path, "coach.pending") != draft["draft_id"]:
                 raise RuntimeError("Queue unavailable")
         agent_store.append_audit_event(
-            settings.state_dir, event_type="coach." + action, actor=actor, resource_id=draft["draft_id"]
+            settings.state_dir, event_type="coach." + action, actor=actor, resource_id=draft["draft_id"], payload={"reported_authorization":consent,"version":body["version"]}
         )
         return _receipt(settings, draft), 202 if action == "garmin" else 200
 

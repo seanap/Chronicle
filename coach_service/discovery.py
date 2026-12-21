@@ -11,6 +11,7 @@ from .store import setting, utc
 CONTEXT = {"dashboard", "timeline", "workouts", "training", "plan", "paces", "equivalent"}
 GUIDE = {
     **DASHBOARD_GUIDE,
+    "exercises":"Search Garmin strength exercises by search, primary muscle or equipment. Preview workout type strength with planned_miles 0. Use exact exercise IDs.",
     "capabilities": "Omit topic for actual available operations and channels. Supply topic=operation for parameters and an example.",
     "fields": "Sensor counts and fractions for one run, including channels absent from FIT.",
     "recent": "Through date or latest indexed, limit 1–15. Use returned id for single-run detail.",
@@ -47,6 +48,7 @@ def _example(op, today):
     dates = {"date": str(today), "since": str(today - dt.timedelta(days=27))}
     opts = {
         "capabilities": {"topic": "progress"},
+        "exercises": {"search":"plank"},
         "brief": {"part": "morning"},
         "timeline": {"days": 180, "group_by": "month"},
         "recent": {"limit": 2},
@@ -138,7 +140,7 @@ def discover(c, q, context):
             source_checked=utc(int(setting(c, "inventory_success", 0))),
             pending=int(setting(c, "scan_backlog", 0)),
         ),
-        start="Use brief for today, progress for economy, hill_history for strides, peak for a mile or bests, load for training, aggregate for custom stats. Ask capabilities with topic=operation for exact keys and example.",
+        start="Use brief for today, progress for economy, hill_history for strides, peak for a mile or bests, load for training, aggregate for custom stats. Use exercises for strength planning. Ask capabilities with topic=operation for exact keys and example.",
         dates="Local YYYY-MM-DD. Through date inclusive, except plan starts on date. brief never substitutes another day.",
     )
     if context:

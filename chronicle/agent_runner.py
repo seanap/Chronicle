@@ -64,6 +64,14 @@ def agent_provider_status(settings: Any) -> dict[str, Any]:
             "protocol_version": COMPANION_PROTOCOL_VERSION,
         }
 
+    if not (getattr(settings, "enable_editor_ai", False)
+            or getattr(settings, "editor_ai_codex_cli_path", None)):
+        return {
+            "provider": provider,
+            "available": False,
+            "reason": "The optional local companion is disabled.",
+            "protocol_version": COMPANION_PROTOCOL_VERSION,
+        }
     cli_path = _resolve_codex_cli_path(settings)
     if cli_path is None:
         return {

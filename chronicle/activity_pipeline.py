@@ -2953,7 +2953,7 @@ def _profile_activity_update_payload(
     return payload
 
 
-def _get_garmin_client(settings: Settings) -> Any | None:
+def _get_garmin_client(settings: Settings, *, prompt_mfa=None) -> Any | None:
     if not settings.enable_garmin:
         return None
     if not settings.garmin_email or not settings.garmin_password:
@@ -2974,36 +2974,47 @@ def _get_garmin_client(settings: Settings) -> Any | None:
         from garminconnect import Garmin, GarminConnectTooManyRequestsError
 
         tokenstore_dir = settings.state_dir / "garmin_tokens"
-        client = Garmin(settings.garmin_email, settings.garmin_password)
+        managed = os.getenv("CHRONICLE_MANAGED") == "true"
+        cached = tokenstore_dir / "garmin_tokens.json"
+        if managed and prompt_mfa is None:
+            # The library falls back to a password login if refresh fails. A
+            # background worker may only use the existing session and refresh it.
+            if not cached.is_file():
+                return None
+            client = Garmin()
+        else:
+            kwargs = {"prompt_mfa": prompt_mfa} if prompt_mfa is not None else {}
+            client = Garmin(settings.garmin_email, settings.garmin_password, **kwargs)
         client.login(str(tokenstore_dir))
+        if managed and not cached.is_file():
+            raise RuntimeError("Garmin sign-in could not be persisted.")
         delete_runtime_value(settings.processed_log_file, GARMIN_LOGIN_BLOCKED_UNTIL_KEY)
         delete_runtime_value(settings.processed_log_file, GARMIN_LOGIN_LAST_ERROR_KEY)
         return client
-    except GarminConnectTooManyRequestsError as exc:
+    except GarminConnectTooManyRequestsError:
         blocked_until = now_utc + timedelta(seconds=_garmin_login_retry_cooldown_seconds())
         set_runtime_values(
             settings.processed_log_file,
             {
                 GARMIN_LOGIN_BLOCKED_UNTIL_KEY: blocked_until.isoformat(),
-                GARMIN_LOGIN_LAST_ERROR_KEY: str(exc),
+                GARMIN_LOGIN_LAST_ERROR_KEY: "rate limited",
                 "garmin.login_last_rate_limited_at_utc": now_utc.isoformat(),
             },
         )
         logger.error(
-            "Garmin login rate-limited; skipping further Garmin login attempts until %s: %s",
+            "Garmin login deferred until %s",
             blocked_until.isoformat(),
-            exc,
         )
         return None
     except Exception as exc:
         set_runtime_values(
             settings.processed_log_file,
             {
-                GARMIN_LOGIN_LAST_ERROR_KEY: str(exc),
+                GARMIN_LOGIN_LAST_ERROR_KEY: type(exc).__name__,
                 "garmin.login_last_failed_at_utc": now_utc.isoformat(),
             },
         )
-        logger.error("Garmin login failed: %s", exc)
+        logger.error("Garmin login failed (%s)", type(exc).__name__)
         return None
 
 
@@ -4155,7 +4166,8 @@ def run_once(force_update: bool = False, activity_id: int | None = None) -> dict
         smashrun_badges = smashrun_context["smashrun_badges"]
 
         garmin_client = _get_garmin_client(settings)
-        _ensure_garmin_ready(settings, garmin_client, now_utc=reference_now_utc)
+        if os.getenv("CHRONICLE_MANAGED") != "true":
+            _ensure_garmin_ready(settings, garmin_client, now_utc=reference_now_utc)
         matched_garmin_activity = None
         if garmin_client is not None:
             matched_garmin_activity = _run_service_call(
@@ -4318,14 +4330,16 @@ def run_once(force_update: bool = False, activity_id: int | None = None) -> dict
             description,
             training=training,
         )
-        _run_required_call(
-            settings,
-            "strava.update_activity",
-            strava_client.update_activity,
-            selected_activity_id,
-            update_payload,
-            service_state=service_state,
-        )
+        publish = os.getenv("CHRONICLE_MANAGED") != "true" or os.getenv("CHRONICLE_STRAVA_WRITES") == "true"
+        if publish:
+            _run_required_call(
+                settings,
+                "strava.update_activity",
+                strava_client.update_activity,
+                selected_activity_id,
+                update_payload,
+                service_state=service_state,
+            )
 
         payload = {
             "updated_at_utc": datetime.now(timezone.utc).isoformat(),
@@ -4364,9 +4378,9 @@ def run_once(force_update: bool = False, activity_id: int | None = None) -> dict
         mark_activity_processed(settings.processed_log_file, selected_activity_id)
         write_json(settings.latest_json_file, payload)
 
-        logger.info("Activity %s updated successfully.", selected_activity_id)
+        logger.info("Activity processed (Strava write=%s).", publish)
         result = {
-            "status": "updated",
+            "status": "updated" if publish else "indexed",
             "activity_id": selected_activity_id,
             "profile_id": profile_id,
             "working_profile_id": str(selected_profile.get("working_profile_id") or "default"),

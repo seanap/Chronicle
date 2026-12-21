@@ -47,6 +47,7 @@ def schemas():
         "min_runs": integer,
         "target_s": number,
         "group_by": string,
+        "search":string,"muscle":string,"equipment":string,"offset":integer,
         "weight": {"type": "string", "enum": ["block", "run"]},
         "bins": _array(number, 13),
         "pair": _array(string, 2),
@@ -86,13 +87,15 @@ def schemas():
         ["type", "duration"],
     )
     group = _object({"repeat": integer, "steps": _array(step, 30)}, ["repeat", "steps"])
+    exercise=_object({"exercise":string,"reps":integer,"seconds":integer,"kg":number,"instructions":string},["exercise"])
+    lift=_object({**exercise["properties"],"sets":integer,"rest_s":integer,"superset":_array(exercise,6)},[])
     plan = _object(
         {
             "date_local": date,
             "planned_miles": number,
             "workout_code": string,
             "workout": _object(
-                {"label": string, "steps": _array({"oneOf": [step, group]}, 30)}, ["label", "steps"]
+                {"label": string, "type":string, "steps": _array({"oneOf": [step, group, lift]}, 30)}, ["label", "steps"]
             ),
         },
         ["date_local", "planned_miles"],
@@ -112,7 +115,7 @@ def schemas():
 
 DESCRIPTIONS = {
     "query": "Read Chronicle running analytics or Plan. Start with capabilities. Dates are local YYYY-MM-DD. Plan starts on date, other ranges end on date. Never infer rest from incomplete coverage.",
-    "preview": "Validate and save a 30-minute draft for one new run. Supply an existing workout_code or a new workout with structured steps. No plan change or Garmin delivery.",
+    "preview": "Validate and save a 30-minute draft for one new run or strength workout (zero miles, see exercises). Supply an existing workout_code or a new workout with structured steps. No plan change or Garmin delivery.",
     "apply": "Append the exact preview to Chronicle Plan only after explicit user approval of its date, mileage, and steps. No Garmin delivery.",
     "garmin": "Queue the saved workout for the Garmin calendar only after separate explicit user approval. Check status for remote verification.",
     "status": "Read the approved plan and Garmin delivery status by draft_id. Only verified confirms a remote calendar match.",

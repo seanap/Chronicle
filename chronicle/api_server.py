@@ -42,6 +42,7 @@ from .agent_store import (
     update_job as update_agent_job,
 )
 from .config import Settings
+from . import onboarding
 from .dashboard_data import get_dashboard_payload
 from .editor_ai import EditorAssistantRequest, editor_assistant_status, generate_editor_customization
 from .garmin_sync_queue import (
@@ -167,8 +168,12 @@ def _coerce_plan_run_type(raw_value: object) -> str | None:
     return canonical
 settings = Settings.from_env()
 settings.ensure_state_paths()
+app.before_request(onboarding.boundary)
+app.register_blueprint(onboarding.web)
 
-STRAVA_OAUTH_SCOPE = "read,activity:read_all,activity:write"
+STRAVA_OAUTH_SCOPE = "read,activity:read_all"
+if not onboarding.managed() or os.getenv("CHRONICLE_STRAVA_WRITES") == "true":
+    STRAVA_OAUTH_SCOPE += ",activity:write"
 STRAVA_OAUTH_RUNTIME_KEY = "setup.strava.oauth"
 STRAVA_TOKEN_URL = "https://www.strava.com/oauth/token"
 STRAVA_AUTHORIZE_URL = "https://www.strava.com/oauth/authorize"
@@ -799,6 +804,7 @@ def _setup_payload() -> dict[str, object]:
         "masked_values": masked_values,
         "secret_presence": secret_presence,
         "provider_links": PROVIDER_LINKS,
+        "managed": onboarding.managed(),
         "provider_fields": provider_fields,
         "allowed_keys": sorted(SETUP_ALLOWED_KEYS),
         "secret_keys": sorted(SETUP_SECRET_KEYS),
@@ -819,7 +825,7 @@ def _redirect_setup_with_status(status: str, reason: str = ""):
     params = {"strava_oauth": status}
     if reason:
         params["reason"] = reason
-    return app.redirect_class(f"/setup?{urlencode(params)}", 302)
+    return redirect(f"/setup?{urlencode(params)}", 302)
 
 
 def _latest_payload() -> dict | None:
@@ -2416,9 +2422,10 @@ def setup_config_get() -> tuple[dict, int]:
 
 
 @app.put("/setup/api/config")
+@onboarding.serialized
 def setup_config_put() -> tuple[dict, int]:
-    body = request.get_json(silent=True) or {}
-    values = body.get("values", body)
+    body = request.get_json(silent=True)
+    values = body.get("values", body) if isinstance(body, dict) else None
     if not isinstance(values, dict):
         return {"status": "error", "error": "values must be a JSON object."}, 400
 
@@ -2429,8 +2436,35 @@ def setup_config_put() -> tuple[dict, int]:
         if key in SETUP_SECRET_KEYS and isinstance(value, str) and not value.strip():
             # Empty secret input means "keep existing secret".
             continue
+        if value is not None and (
+            not isinstance(value, (str, bool))
+            or isinstance(value, bool) and not key.startswith("ENABLE_")
+            or len(str(value)) > 8192
+            or any(x in str(value) for x in ("\0", "\r", "\n"))
+        ):
+            return {"error": "Invalid setup value."}, 400
+        if key == "CRONO_API_BASE_URL" and value and not onboarding.crono_url(value):
+            return {"error": "Use an HTTP or HTTPS base URL without credentials or a query."}, 400
+        if key == "TIMEZONE" and value:
+            try:
+                ZoneInfo(str(value))
+            except (ValueError,ZoneInfoNotFoundError):
+                return {"error":"Choose a valid IANA time zone."},400
         updates[key] = value
 
+    if onboarding.managed():
+        current = _setup_effective_values()
+        updates = {k: v for k, v in updates.items() if current.get(k) != v}
+        if (onboarding.garmin_busy() and set(updates).intersection(PROVIDER_FIELDS["garmin"])):
+            return {"error": "Complete the Garmin sign-in before changing these settings."}, 409
+        if {"STRAVA_CLIENT_ID", "STRAVA_CLIENT_SECRET"}.intersection(updates):
+            delete_runtime_value(settings.processed_log_file, STRAVA_OAUTH_RUNTIME_KEY)
+            if _setup_strava_status(current)["connected"]:
+                return {"error": "Disconnect Strava before changing the registered application."}, 409
+        if "GARMIN_EMAIL" in updates and (settings.state_dir/"garmin_tokens"/"garmin_tokens.json").exists():
+            return {"error":"Use a separate Chronicle installation for a different Garmin account."},409
+        if not updates:
+            return _setup_payload(),200
     try:
         env_path = update_setup_env_file(updates)
     except OSError as exc:
@@ -2440,6 +2474,10 @@ def setup_config_put() -> tuple[dict, int]:
         }, 500
 
     merge_setup_overrides(settings.state_dir, updates)
+    if onboarding.managed():
+        for provider in onboarding.PROVIDERS:
+            if set(PROVIDER_FIELDS[provider]).intersection(updates):
+                onboarding.remember(settings,provider,"changed")
     payload = _setup_payload()
     payload["env_write_path"] = str(env_path)
     return payload, 200
@@ -2450,6 +2488,8 @@ def setup_env_get() -> tuple[dict, int]:
     values = _setup_effective_values()
     filtered: dict[str, object] = {}
     for key in sorted(SETUP_ALLOWED_KEYS):
+        if key in SETUP_SECRET_KEYS or key in {"GARMIN_EMAIL","INTERVALS_USER_ID","CRONO_API_BASE_URL","STRAVA_CLIENT_ID"}:
+            continue
         value = values.get(key)
         if isinstance(value, bool):
             filtered[key] = value
@@ -2473,6 +2513,7 @@ def setup_strava_status_get() -> tuple[dict, int]:
 
 
 @app.post("/setup/api/strava/oauth/start")
+@onboarding.serialized
 def setup_strava_oauth_start_post() -> tuple[dict, int]:
     values = _setup_effective_values()
     client_id = str(values.get("STRAVA_CLIENT_ID") or "").strip()
@@ -2484,10 +2525,14 @@ def setup_strava_oauth_start_post() -> tuple[dict, int]:
         }, 400
 
     body = request.get_json(silent=True) or {}
+    if not isinstance(body, dict):
+        return {"error": "Expected an object."}, 400
     redirect_uri = body.get("redirect_uri")
     if not isinstance(redirect_uri, str) or not redirect_uri.strip():
         redirect_uri = _default_setup_callback_url()
     redirect_uri = redirect_uri.strip()
+    if onboarding.managed() and redirect_uri != _default_setup_callback_url():
+        return {"error":"Use the local Sources callback."},400
 
     state_token = secrets.token_urlsafe(24)
     set_runtime_value(
@@ -2513,10 +2558,11 @@ def setup_strava_oauth_start_post() -> tuple[dict, int]:
 
 
 @app.get("/setup/strava/callback")
+@onboarding.serialized
 def setup_strava_oauth_callback_get():
     error = str(request.args.get("error") or "").strip()
     if error:
-        return _redirect_setup_with_status("error", error)
+        return _redirect_setup_with_status("error", "authorization_declined")
 
     code = str(request.args.get("code") or "").strip()
     state_token = str(request.args.get("state") or "").strip()
@@ -2532,8 +2578,17 @@ def setup_strava_oauth_callback_get():
 
     if not code:
         return _redirect_setup_with_status("error", "missing_code")
-    if not state_token or state_token != saved_state:
+    if not state_token or not hmac.compare_digest(state_token.encode(), saved_state.encode()):
         return _redirect_setup_with_status("error", "state_mismatch")
+    try:
+        issued = datetime.fromisoformat(runtime_state["created_at_utc"])
+        if not timedelta(0) <= datetime.now(timezone.utc)-issued <= timedelta(minutes=15):
+            raise ValueError()
+    except (TypeError,KeyError,ValueError):
+        return _redirect_setup_with_status("error","expired")
+    if onboarding.managed() and redirect_uri != _default_setup_callback_url():
+        return _redirect_setup_with_status("error","origin_mismatch")
+    delete_runtime_value(settings.processed_log_file, STRAVA_OAUTH_RUNTIME_KEY)
 
     values = _setup_effective_values()
     client_id = str(values.get("STRAVA_CLIENT_ID") or "").strip()
@@ -2554,7 +2609,9 @@ def setup_strava_oauth_callback_get():
         )
         response.raise_for_status()
         payload = response.json()
-    except requests.RequestException:
+    except (requests.RequestException, ValueError):
+        return _redirect_setup_with_status("error", "token_exchange_failed")
+    if not isinstance(payload, dict):
         return _redirect_setup_with_status("error", "token_exchange_failed")
 
     refresh_token = payload.get("refresh_token")
@@ -2590,12 +2647,14 @@ def setup_strava_oauth_callback_get():
             "refresh_token": refresh_token.strip(),
         },
     )
-    delete_runtime_value(settings.processed_log_file, STRAVA_OAUTH_RUNTIME_KEY)
+    onboarding.remember(current,"strava","verified")
     return _redirect_setup_with_status("connected")
 
 
 @app.post("/setup/api/strava/disconnect")
+@onboarding.serialized
 def setup_strava_disconnect_post() -> tuple[dict, int]:
+    delete_runtime_value(settings.processed_log_file, STRAVA_OAUTH_RUNTIME_KEY)
     try:
         update_setup_env_file(
             {
@@ -3724,8 +3783,11 @@ def _coach_request(scope: str = "read"):
 
 @app.after_request
 def _coach_cache_policy(response):
-    if request.path.startswith("/agent-control/coach/"):
+    if onboarding.managed() or request.path.startswith(("/agent-control/coach/", "/setup", "/sources")):
         response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        if onboarding.managed():
+            response.headers["X-Frame-Options"] = "DENY"
     return response
 
 

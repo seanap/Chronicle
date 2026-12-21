@@ -1,0 +1,4 @@
+interface:
+  display_name: "Chronicle Installation"
+  short_description: "Install and maintain private Chronicle Coach"
+  default_prompt: "Use $chronicle-install to inspect this host and set up Chronicle for running analytics in ChatGPT."

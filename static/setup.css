@@ -298,3 +298,43 @@ button:disabled {
     flex: 1 1 auto;
   }
 }
+
+/* Managed onboarding follows the same cards and high-contrast theme. */
+#sourceGuide:not([hidden]) {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px 16px;
+  align-items: center;
+  padding: 16px 18px;
+}
+#sourceNext { grid-area: 2 / 1; }
+#showAll { grid-area: 1 / 2 / 3; }
+.managed-sources .env-wrap, .managed-sources #btnOpenEditor { display: none; }
+.managed-sources .grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 365px), 1fr)); }
+.managed-sources .grid .card { padding: 18px; }
+.managed-sources .grid [hidden] { display: none; }
+.managed-sources .general {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.managed-sources .general .provider-head { flex: 1; margin: 0; }
+.managed-sources .general .field { margin: 0; width: min(100%, 320px); }
+.managed-sources .provider-title { font-size: 1.08rem; }
+.managed-sources .provider-head { margin-bottom: 16px; }
+.managed-sources .grid .muted, #sourceNext { line-height: 1.55; }
+.managed-sources .grid .inline-actions { align-items: center; flex-wrap: wrap; margin-top: 14px; }
+.managed-sources .grid [role="status"] { color: var(--dg-muted); font-size: .88rem; }
+.managed-sources .grid [data-result="verified"] { color: #9ef2c8; }
+.managed-sources .field .toggle { display: flex; margin-bottom: 12px; }
+.managed-sources .status-badge { white-space: normal; }
+#garminMfa { margin-top: 12px; }
+#garminMfa button { margin-top: 8px; }
+@media (max-width: 620px) {
+  #sourceGuide:not([hidden]) { display: flex; flex-direction: column; align-items: flex-start; }
+  .managed-sources .general .provider-head { min-width: 100%; }
+  .managed-sources .general .field { width: 100%; }
+}

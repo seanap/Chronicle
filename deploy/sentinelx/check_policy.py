@@ -15,7 +15,21 @@ COACH = {"query", "preview", "status", "apply", "garmin"}
 SOCKET = "/var/lib/chronicle-coach/coach.sock"
 
 
-def verify(path, target=SOCKET):
+def profile():
+    # The Linux system service retains its existing policy. Containers select a
+    # root-owned, prebuilt subset and cannot modify it at runtime.
+    mode = os.getenv("CHRONICLE_SENTINEL_PROFILE")
+    if not mode:
+        return Path("/etc/sentinelx/config.yaml"), COACH
+    chosen = {"read": {"query"}, "plan": COACH - {"garmin"}, "deliver": COACH}
+    if mode not in chosen:
+        raise SystemExit("Unknown agent profile")
+    return Path("/etc/sentinelx") / (mode + ".yaml"), chosen[mode]
+
+
+def verify(path, target=SOCKET, *, actions=None):
+    if actions is None:
+        actions = COACH
     if (version("sentinelx-cloud-core"), version("sentinelx-cloud-protocol")) != ("0.23.65", "1.13.5"):
         raise SystemExit("Unreviewed agent or protocol version")
     if not path.is_file() or path.is_symlink():
@@ -41,7 +55,7 @@ def verify(path, target=SOCKET):
         or endpoint.path != target
         or endpoint.run_as
         or endpoint.compatibility
-        or set(endpoint.actions) != COACH
+        or set(endpoint.actions) != actions
         or any(a.method != "chronicle." + k or a.select for k, a in endpoint.actions.items())
     ):
         raise SystemExit("Refusing unexpected endpoint or action")
@@ -50,16 +64,14 @@ def verify(path, target=SOCKET):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--probe", action="store_true", help="Verify the live worker without printing data"
-    )
+    parser.add_argument("--probe", action="store_true", help="Verify the live worker without printing data")
     args = parser.parse_args()
-    path = Path("/etc/sentinelx/config.yaml")
+    path, actions = profile()
     if os.geteuid() == 0 or any(
         p.stat().st_uid or p.stat().st_mode & 0o022 or os.access(p, os.W_OK) for p in (path, path.parent)
     ):
         raise SystemExit("Run as a dedicated user with a root-controlled policy")
-    handler = verify(path)
+    handler = verify(path, actions=actions)
     print("Verified agent operations:", ", ".join(sorted(EXPECTED)))
     if args.probe:
         reply = asyncio.run(
@@ -75,6 +87,9 @@ def main():
         ops = reply.get("result", {}).get("data", {}).get("operations", [])
         if not reply.get("ok") or not {"brief", "progress", "hill_history", "peak"} <= set(ops):
             raise SystemExit("Chronicle Coach unavailable or outdated. Check worker, mount and uid.")
+        actual = set(reply["result"]["data"]["actions"])
+        if not actual <= actions or not actions - {"garmin"} <= actual:
+            raise SystemExit("Worker and agent action profiles differ")
         print(f"Verified Coach query via SentinelX ({len(ops)} operations)")
         print("Enabled actions:", ", ".join(reply["result"]["data"]["actions"]))
 

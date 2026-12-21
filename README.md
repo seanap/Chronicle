@@ -10,7 +10,7 @@
 
 #
 
-This app is a self-hosted Docker web app, Requires a Strava and Garmin account, and is compatible with Intervals.icu, SmashRun, WeatherAPI. Developed by a runner that wears a Garmin watch, other sports are untested and other brands are not supported.
+Chronicle is a self-hosted training application. [Install with Codex](docs/INSTALL.md) or keep your existing Dockge setup.
 
 ## Key Features
 - Auto-processes new activities.  
@@ -44,34 +44,7 @@ This app is a self-hosted Docker web app, Requires a Strava and Garmin account, 
 
 ## Quick Start
 
-#### Step 0: Install Docker Desktop for Mac
-1. Watch this quick setup video: https://www.youtube.com/watch?v=agkOZr27d3Y
-2. Install Docker Desktop and launch it.
-
-#### Step 1: Open Terminal
-- Open `Terminal.app`.
-
-#### Step 2: Create a folder and clone Chronicle Project
-```bash
-mkdir -p ~/docker/chronicle
-cd ~/docker/chronicle
-git clone https://github.com/seanap/Chronicle.git
-cd Chronicle
-cp .env.example .env
-```
-#### Step 3: Start Chronicle
-```bash
-docker compose up -d --build
-```
-- Re-run the same command after pulling new code so the latest backend and frontend assets are rebuilt into the image.
-
-#### Step 4: Open the app
-```bash
-http://localhost:1609
-```
-#### Step 5: Add your credentials in `Sources`
-- Go to `Sources` and fill in your source keys/tokens.
-- Source setup guide: [`docs/SOURCES_SETUP.md`](docs/SOURCES_SETUP.md)
+Ask Codex to install https://github.com/seanap/Chronicle and configure Garmin and ChatGPT. Follow [the installation guide](docs/INSTALL.md). No embedded AI runtime is required.
 
 ## Using Chronicle
 

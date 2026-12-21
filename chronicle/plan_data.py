@@ -30,6 +30,7 @@ RUN_TYPE_OPTIONS = [
     "LT1",
     "LT2",
     "HIIT",
+    "Strength",
 ]
 
 

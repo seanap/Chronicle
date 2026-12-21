@@ -1226,7 +1226,8 @@ class TestApiServer(unittest.TestCase):
             self.assertEqual(env_payload["status"], "ok")
             self.assertIn("TIMEZONE=America/Chicago", env_payload["env"])
             self.assertIn("ENABLE_WEATHER=false", env_payload["env"])
-            self.assertIn("WEATHER_API_KEY=weather-secret", env_payload["env"])
+            self.assertNotIn("weather-secret", env_payload["env"])
+            self.assertNotIn("WEATHER_API_KEY",env_payload["env"])
 
             overrides_path = Path(temp_dir) / "setup_overrides.json"
             self.assertTrue(overrides_path.exists())

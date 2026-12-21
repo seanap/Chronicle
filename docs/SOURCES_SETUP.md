@@ -1,4 +1,6 @@
-# Sources Setup Guide
+# Source setup for legacy Compose
+
+For managed installations follow [the current guide](INSTALL.md). Managed settings persist in the private state volume.
 
 This guide walks you through getting your credentials and connecting each source from the Chronicle `Sources` page:
 - `http://localhost:1609/setup`
@@ -18,7 +20,7 @@ This guide walks you through getting your credentials and connecting each source
 
 ---
 
-## Step 2: Strava (Required)
+## Step 2: Strava (optional for Coach)
 1. Open Strava api settings: https://www.strava.com/settings/api
 2. Create `My API Application`
 3. Fill app fields:

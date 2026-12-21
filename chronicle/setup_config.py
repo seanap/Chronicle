@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import errno
 import os
+import tempfile
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -57,7 +59,7 @@ SETUP_SECRET_KEYS: set[str] = {
 PROVIDER_LINKS: dict[str, str] = {
     "general": "https://en.wikipedia.org/wiki/List_of_tz_database_time_zones",
     "strava": "https://www.strava.com/settings/api",
-    "intervals": "https://intervals.icu/",
+    "intervals": "https://intervals.icu/settings",
     "weather": "https://www.weatherapi.com/signup.aspx",
     "smashrun": "https://api.smashrun.com/v1/documentation",
     "garmin": "https://connect.garmin.com/",
@@ -231,6 +233,10 @@ def _render_env_line(key: str, value: Any) -> str:
 
 def update_setup_env_file(updates: dict[str, Any]) -> Path:
     path = setup_env_file_path()
+    if os.getenv("CHRONICLE_MANAGED") == "true":
+        # The caller persists these values atomically via merge_setup_overrides.
+        # No second secret copy in the container or host environment.
+        return setup_overrides_path(Path(os.environ["STATE_DIR"]))
     normalized = _normalize_setup_updates(updates)
     if not normalized:
         return path
@@ -282,9 +288,35 @@ def update_setup_env_file(updates: dict[str, Any]) -> Path:
     text = "\n".join(final_lines)
     if final_lines:
         text += "\n"
-    tmp_path = path.with_suffix(path.suffix + ".tmp")
-    tmp_path.write_text(text, encoding="utf-8")
-    tmp_path.replace(path)
+    # A single .env bind mount (Dockge) cannot be replaced with rename.
+    # Prefer an atomic replace. For that mount only, rewrite the owned file
+    # through its existing descriptor so Docker keeps the same inode.
+    with tempfile.NamedTemporaryFile(dir=path.parent,mode="w",encoding="utf-8",delete=False) as temp:
+        tmp_path = Path(temp.name)
+        temp.write(text)
+        temp.flush()
+        os.fsync(temp.fileno())
+    try:
+        try:
+            tmp_path.replace(path)
+        except OSError as exc:
+            if exc.errno != errno.EBUSY or not path.is_file() or path.is_symlink():
+                raise
+            with path.open("r+b") as bound:
+                previous = bound.read()
+                try:
+                    bound.seek(0)
+                    bound.write(text.encode())
+                    bound.truncate()
+                    bound.flush()
+                    os.fsync(bound.fileno())
+                except OSError:
+                    bound.seek(0)
+                    bound.write(previous)
+                    bound.truncate()
+                    raise
+    finally:
+        tmp_path.unlink(missing_ok=True)
     return path
 
 
@@ -292,10 +324,7 @@ def mask_setup_values(values: dict[str, Any]) -> dict[str, Any]:
     masked: dict[str, Any] = {}
     for key, value in values.items():
         if key in SETUP_SECRET_KEYS and isinstance(value, str):
-            if len(value) <= 6:
-                masked[key] = "*" * len(value)
-            else:
-                masked[key] = f"{value[:2]}***{value[-2:]}"
+            masked[key] = "********" if value else ""
         else:
             masked[key] = value
     return masked

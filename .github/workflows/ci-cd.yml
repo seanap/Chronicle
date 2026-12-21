@@ -6,90 +6,149 @@ on:
     branches:
       - main
       - feature/setup-wizard-oauth
+      - codex-htpc/agent-installation
     tags:
       - "v*"
   pull_request:
-    branches:
-      - main
+    branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  desktop:
+    name: Host checks (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: arm64
+          - os: macos-15-intel
+            arch: amd64
+          - os: windows-2025
+            arch: amd64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
-      - name: Install dependencies
+      - name: Check native detection and the standalone installer without pip
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements-test.txt
+          python -c "from scripts.chronicle_install import base; h=base.host_info(base.default_home(),1609); print(h); assert h['arch']=='${{ matrix.arch }}'"
+          python -m unittest discover -s tests -p "test_installation.py" -v
+
+  test:
+    name: Native Linux (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: amd64
+            browser: '1'
+          - os: ubuntu-24.04-arm
+            arch: arm64
+            browser: '0'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate dependencies and run the full suite
+        run: |
+          set -euo pipefail
+          python -m pip install -r requirements-test.txt
           python -m pip check
-
-      - name: Run unit tests
-        run: |
-          if [ ! -d tests ] || ! ls tests/test_*.py >/dev/null 2>&1; then
-            echo "Required test suite is missing from repository."
-            exit 1
-          fi
+          test -f tests/test_installation.py
           python -m unittest discover -s tests -p "test_*.py" -v
 
-      - name: Verify a disposable Linux image before release
+      - name: Build local candidates on native hardware
         run: |
           set -euo pipefail
           python scripts/build_context.py "$RUNNER_TEMP/chronicle-context"
-          docker build --tag "chronicle-ci:$GITHUB_SHA" "$RUNNER_TEMP/chronicle-context"
-          python scripts/verify_candidate.py "chronicle-ci:$GITHUB_SHA"
+          arch=${{ matrix.arch }}
+          opts=(--provenance=false --label "org.opencontainers.image.revision=$GITHUB_SHA" --label "org.opencontainers.image.source=https://github.com/seanap/Chronicle")
+          docker build "${opts[@]}" --tag "chronicle-candidate:$arch" "$RUNNER_TEMP/chronicle-context"
+          docker build "${opts[@]}" --tag "chronicle-sentinel:$arch" deploy/sentinelx
+          for image in chronicle-candidate chronicle-sentinel; do
+            test "$(docker image inspect "$image:$arch" --format '{{.Architecture}}')" = "$arch"
+          done
+
+      - name: Verify app layers, Dockge roles and private APIs
+        run: python -u scripts/verify_candidate.py chronicle-candidate:${{ matrix.arch }}
+      - name: Exercise installation, Sources, Coach, restricted agent and recovery
+        env:
+          CHRONICLE_CHECK_BROWSER: ${{ matrix.browser }}
+        run: python -u scripts/verify_installation.py chronicle-candidate:${{ matrix.arch }} chronicle-sentinel:${{ matrix.arch }}
+      - name: Export only the two tested images
+        run: |
+          set -euo pipefail
+          arch=${{ matrix.arch }}
+          docker image save "chronicle-candidate:$arch" "chronicle-sentinel:$arch" | zstd -T2 -3 -o "$RUNNER_TEMP/$arch.tar.zst"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: images-${{ matrix.arch }}
+          path: ${{ runner.temp }}/${{ matrix.arch }}.tar.zst
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  indexes:
+    name: Verify both indexes in a disposable local registry
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: images-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/verified
+      - name: Rehearse release from exact test artifacts without Docker Hub credentials
+        run: |
+          set -euo pipefail
+          docker run -d --name local-registry -p 127.0.0.1:5000:5000 registry:2
+          python3 scripts/release_images.py "$RUNNER_TEMP/verified"
 
   docker:
-    runs-on: ubuntu-latest
-    needs: test
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    permissions:
-      contents: read
-      packages: write
+    name: Publish verified release to Docker Hub
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs: [desktop, indexes]
+    if: >-
+      github.repository == 'seanap/Chronicle' &&
+      ((github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
+    concurrency:
+      group: chronicle-publish-${{ github.ref }}
+      cancel-in-progress: false
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Validate Docker Hub token
-        run: |
-          if [ -z "${{ secrets.DOCKERHUB_TOKEN }}" ]; then
-            echo "DOCKERHUB_TOKEN secret is empty or missing."
-            exit 1
-          fi
-
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: images-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/verified
       - name: Login to Docker Hub
         uses: docker/login-action@v3
         with:
           username: seanap
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Docker metadata
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: seanap/chronicle
-          tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=ref,event=branch
-            type=ref,event=tag
-            type=sha
-
-      - name: Build and push
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+      - name: Publish the tested pair and promote verified manifests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release_images.py "$RUNNER_TEMP/verified" --publish

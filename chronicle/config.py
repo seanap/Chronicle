@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -17,7 +16,8 @@ except ModuleNotFoundError:  # pragma: no cover - fallback for minimal environme
         return None
 
 
-load_dotenv()
+if os.getenv("CHRONICLE_MANAGED") != "true":
+    load_dotenv()
 
 PROCESS_STARTED_UTC = datetime.now(timezone.utc)
 
@@ -217,7 +217,11 @@ class Settings:
         setup_overrides_raw = setup_overrides_payload.get("values")
         setup_overrides = setup_overrides_raw if isinstance(setup_overrides_raw, dict) else {}
         overrides_updated_at = _parse_utc(setup_overrides_payload.get("updated_at_utc"))
-        overrides_live = bool(overrides_updated_at and overrides_updated_at > PROCESS_STARTED_UTC)
+        # Managed installs keep provider settings in the shared state volume. Legacy
+        # stacks still use the operator's env after recreation.
+        overrides_live = _bool_env("CHRONICLE_MANAGED", False) or bool(
+            overrides_updated_at and overrides_updated_at > PROCESS_STARTED_UTC
+        )
 
         def env_with_setup_overrides(name: str) -> str | None:
             if overrides_live and name in setup_overrides:
@@ -239,7 +243,6 @@ class Settings:
             "description_template.j2",
         )
         runtime_db_file = state_dir / os.getenv("RUNTIME_DB_FILE", "runtime_state.db")
-        default_editor_ai_enabled = shutil.which("codex") is not None
         editor_ai_workspace_dir = Path(
             os.getenv(
                 "EDITOR_AI_WORKSPACE_DIR",
@@ -356,7 +359,7 @@ class Settings:
             home_latitude=_optional_float_env("HOME_LAT"),
             home_longitude=_optional_float_env("HOME_LON"),
             home_radius_miles=_float_env("HOME_RADIUS_MILES", 8.0, minimum=0.1, maximum=250.0),
-            enable_editor_ai=_bool_env("ENABLE_EDITOR_AI", default_editor_ai_enabled, getenv=env_with_setup_overrides),
+            enable_editor_ai=_bool_env("ENABLE_EDITOR_AI", False, getenv=env_with_setup_overrides),
             editor_ai_codex_cli_path=_optional_str_env("EDITOR_AI_CODEX_CLI_PATH", getenv=env_with_setup_overrides),
             editor_ai_workspace_dir=editor_ai_workspace_dir,
             editor_ai_timeout_seconds=_int_env(
@@ -384,6 +387,10 @@ class Settings:
             enable_coach=_bool_env("ENABLE_COACH", False, getenv=env_with_setup_overrides),
             enable_coach_garmin_sync=_bool_env("ENABLE_COACH_GARMIN_SYNC", False, getenv=env_with_setup_overrides),
         )
+
+    @property
+    def has_strava(self) -> bool:
+        return bool(self.strava_client_id and self.strava_client_secret and self.strava_refresh_token)
 
     def validate(self) -> None:
         missing = []

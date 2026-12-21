@@ -31,6 +31,7 @@ SELECT = {"date", "id"}
 WINDOW = SELECT | {"a", "b", "cols"}
 OPS = {
     **DASHBOARD_OPS,
+    "exercises": {"search","equipment","muscle","limit","offset"},
     "recent": {"limit", "date"},
     "week": {"days", "date", "calendar"},
     "coverage": {"since", "date"},
@@ -237,6 +238,9 @@ def query(c, q, *, context=None, deadline=None, nested=False):
     op = q.get("op")
     if op not in OPS or set(q) - OPS[op] - {"op"} or (nested and op == "compare"):
         raise ValueError("unsupported operation or field")
+    if op == "exercises":
+        from chronicle.strength import exercises
+        return exercises(q)
     if op == "capabilities":
         return discover(c, q, context)
     if op == "compare":

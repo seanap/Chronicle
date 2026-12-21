@@ -154,7 +154,7 @@ class Context:
             library = [
                 w
                 for w in list_workout_definitions(self.settings.processed_log_file, initialize=False)
-                if not w.get("invalid") and w.get("workout_type") == "run"
+                if not w.get("invalid") and (w.get("workout_type") == "run" or w.get("strength"))
             ]
             return dict(
                 source="Chronicle Workout Workshop",

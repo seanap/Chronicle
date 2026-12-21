@@ -10,6 +10,7 @@ chronicle/stat_modules/__pycache__/
 processed_activities.log
 
 AGENTS.md
+!/AGENTS.md
 
 # Local planning/design notes
 local/
@@ -33,7 +34,13 @@ android/captures/
 
 # Local AI/dev orchestration artifacts
 .codex/
-.agents/skills/
+.agents/skills/*
+!/.agents/skills/chronicle-install/
+/.agents/skills/chronicle-install/*
+!/.agents/skills/chronicle-install/SKILL.md
+!/.agents/skills/chronicle-install/agents/
+/.agents/skills/chronicle-install/agents/*
+!/.agents/skills/chronicle-install/agents/openai.yaml
 _bmad*/
 
 # Python test/coverage artifacts
@@ -80,3 +87,11 @@ htmlcov/
 **/*.p12
 **/*.key
 .ruff_cache/
+
+# Local installer and agent state
+**/identity.json*
+**/install.json
+**/chronicle-backups/
+**/setup_overrides.json*
+**/state.tar*
+**/sentinelx-private/

@@ -28,7 +28,7 @@
       <div class="topbar setup-hero">
         <div class="setup-hero-copy">
           <h1 class="setup-title">Chronicle Setup</h1>
-          <p class="muted">Configure providers, connect Strava OAuth, and keep `.env` as source of truth.</p>
+          <p class="muted">Choose the services you use. Enter credentials here, never in chat.</p>
         </div>
         <div class="setup-hero-side">
           <div id="statusBox" class="status-badge">Loading setup state...</div>
@@ -40,13 +40,18 @@
         </div>
       </div>
 
+      <div id="sourceGuide" class="card" hidden>
+        <strong id="sourceProgress">Checking connections…</strong>
+        <p id="sourceNext" class="muted"></p>
+        <button type="button" id="showAll">Show all sources</button>
+      </div>
       <div id="providersGrid" class="grid"></div>
 
       <section class="env-wrap">
         <div class="topbar">
           <div>
-            <h2 class="section-title">Generated .env Snippet</h2>
-            <p class="muted">These values are written to `.env` and mirrored to runtime overrides for immediate effect.</p>
+            <h2 class="section-title">Non-secret configuration</h2>
+            <p class="muted">This preview omits keys, tokens and account details. It cannot restore your installation.</p>
           </div>
           <div class="inline-actions">
             <button id="btnRefreshEnv" type="button">Refresh</button>

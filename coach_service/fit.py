@@ -8,7 +8,15 @@ import struct
 import zipfile
 from zoneinfo import ZoneInfo
 
-TZ = ZoneInfo(os.getenv("COACH_TZ") or os.getenv("TIMEZONE") or "America/New_York")
+def _timezone():
+    if os.getenv("CHRONICLE_MANAGED") == "true":
+        from chronicle.config import Settings
+
+        return Settings.from_env().timezone
+    return os.getenv("COACH_TZ") or os.getenv("TIMEZONE") or "America/New_York"
+
+
+TZ = ZoneInfo(_timezone())
 EPOCH = 631065600
 MAX_BYTES = 32_000_000
 MAX_SAMPLES = 172_801

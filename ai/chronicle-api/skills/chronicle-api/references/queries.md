@@ -4,6 +4,7 @@ Pass each object in `params` to the SentinelX endpoint `chronicle` with operatio
 
 | Question | Arguments |
 |---|---|
+| Strength catalog and preview format | `{"op":"exercises","search":"plank"}` |
 | Today before noon, including dashboard fallback | `{"op":"brief","part":"morning"}` |
 | Calendar training history even without FIT | `{"op":"timeline","group_by":"month","days":365,"limit":12}` |
 | Compare economy at similar speeds and grades | `{"op":"progress","days":28,"months_ago":6,"lag_s":15,"cols":["hr","m_per_beat","gct","spm","W_per_bpm"],"min_runs":2}` |
