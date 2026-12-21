@@ -178,6 +178,13 @@ class Local(unittest.TestCase):
             {k: v["method"] for k, v in endpoint["actions"].items()},
             {k: "chronicle." + k for k in ("query", "preview", "status", "apply", "garmin")},
         )
+        from coach_service.mcp import schemas
+        for name,schema in schemas().items():
+            if name!="query":
+                self.assertEqual(endpoint["actions"][name]["params"],schema)
+        examples=self.call("query",{"op":"capabilities","topic":"workouts"})["result"]["data"]["preview_examples"]
+        for name in ("single","bulk"):
+            self.assertEqual(self.call("preview",examples[name])["result"]["status"],"preview")
         overlay = yaml.safe_load((base / "dockge/sentinel.optional.yaml").read_text())["services"]
         self.assertEqual(list(overlay), ["chronicle-worker"])
         worker = overlay["chronicle-worker"]

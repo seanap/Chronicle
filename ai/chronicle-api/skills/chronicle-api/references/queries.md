@@ -47,7 +47,7 @@ Progress compares per-run medians within 0.2 m/s speed and one percentage point 
 
 ## Workout actions
 
-Ask for a saved definition with `{"op":"workouts","workout_code":"existing-code"}`. Preview accepts a code or a structured running workout. A mixed set can use `{"date_local":"2030-05-03","planned_miles":4,"workout":{"label":"Mixed intervals","steps":[{"type":"warmup","duration":"10min"},{"repeat":3,"steps":[{"type":"run","duration":"400m","target":"P($interval)"},{"type":"recovery","duration":"60s"}]},{"type":"cooldown","duration":"5min"}]}}`. Use the actual date, planned mileage and approved targets. A step can also specify repeat plus recovery, for example `{"type":"run","duration":"20s","repeat":5,"recovery":"90s"}`. The expanded workout is capped at 50 steps. Saving and Garmin delivery each need their own approval.
+Ask for a saved definition with `{"op":"workouts","workout_code":"existing-code"}`. Preview accepts a code or a structured running workout. A mixed set can use `{"date_local":"2030-05-03","planned_miles":4,"workout":{"label":"Mixed intervals","steps":[{"type":"warmup","duration":"10min"},{"repeat":3,"steps":[{"type":"run","duration":"400m","target":"P($interval)"},{"type":"recovery","duration":"60s"}]},{"type":"cooldown","duration":"5min"}]}}`. Use the actual date, planned mileage and approved targets. A step can also specify repeat plus recovery, for example `{"type":"run","duration":"20s","repeat":5,"recovery":"90s"}`. Legacy run expands up to 50 steps. structured_run allows 50 native nodes, with 1–30 children per list. Saving and Garmin delivery each need their own approval.
 
 ## Draft examples
 
@@ -98,4 +98,25 @@ Review templates with the athlete alongside calendar totals. Use a single previe
 - Native groups allow two levels and 2–30 repetitions. between_only skips the last recovery or rest. Device support for nested groups, skip flags, sensors and power varies. Confirm compatibility before sending. Chronicle cannot detect the watch model here.
 - Targets include free, bpm:z1 through z5, watts:z1 through z7, rpm:170-180 (running cadence), watts:250, bpm:140-150 and pace:420-430 (seconds/mile). Supply athlete refs such as {"pace:HM":400,"watts:CP":300}. Use pace:$HM+15, pace:$HM+10..$HM+15 or watts:$CP*90%. Percentages scale the stated unit. Use one step per progression segment. Use {"pace:configuredMP":"goal"} with pace:$configuredMP only for a saved marathon goal. Other references are explicit snapshots. Never substitute predictions or default legacy pace tables.
 - One ungrouped remaining warmup, run or cooldown fills a fixed-distance session. A 1 m rounding tolerance applies. Time, sensor and lap steps make distance uncertain. Use lap with a cue to finish at the daily total if approved. Optional strides within mileage and flexible finishes require instructions and athlete discretion. No automatic conditional branches.
-- The worker checks the visible Garmin calendar for structured runs before upload. An occupied workout date or unreadable calendar requires review. This cannot exclude concurrent edits or hidden adaptive plans. Existing sessions are append-only through Coach. No remote deletion or rescheduling is exposed.
+- The worker checks the visible Garmin calendar for structured runs before upload. An occupied workout date or unreadable calendar requires review. This cannot exclude concurrent edits or hidden adaptive plans. Future Coach sessions support the changes below.
+
+## Future session changes
+
+1. Call query with `{"op":"capabilities","topic":"workouts"}`. Copy one object from preview_examples. For changes, first read `{"op":"plan","date":"2030-01-07","days":1}` with the requested local date. Copy the exact ordinal and workout_code. Clarify which session if needed. Inspect the definition with op workouts and workout_code.
+2. Use action preview with one of these objects. Substitute the actual session values. For modify or replace, provide the entire desired session, including unchanged cues and targets. A replacement may use planned_miles plus an existing workout_code instead of workout.
+
+```json
+{"change":"modify","date_local":"2030-01-07","ordinal":1,"workout_code":"coach-example","replacement":{"planned_miles":4,"workout":{"type":"structured_run","label":"Easy","steps":[{"type":"run","duration":"remaining","target":"free"}]}}}
+```
+
+```json
+{"change":"reschedule","date_local":"2030-01-07","ordinal":1,"workout_code":"coach-example","to_date":"2030-01-09"}
+```
+
+```json
+{"change":"cancel","date_local":"2030-01-07","ordinal":1,"workout_code":"coach-example"}
+```
+
+3. Only future Coach-created sessions with no actuals or linked activities qualify. Move to an empty date. Cancel and delete both remove one planned occurrence. Preserve the reusable Garmin library workout because it may be scheduled elsewhere. Do not promise template deletion.
+4. Show original and proposed dates, mileage, workout and exact Garmin effects. Use the returned draft_id and version with confirmed true only after approval. For a local session, apply commits immediately. For garmin_required true, apply stages the change. Obtain explicit approval for the Garmin change and call garmin with the same pair and confirmed true. Never send raw Garmin IDs.
+5. Poll status with the change draft_id. For managed changes wait for verified and plan_changed true. Re-read both affected dates. A replacement schedules and verifies the new entry before removing the old occurrence. During checking, wait. If needs_review reports no write, refresh and propose a corrected change. If the result is uncertain, do not send another write. A matching calendar response cannot establish device sync.

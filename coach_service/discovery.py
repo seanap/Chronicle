@@ -96,6 +96,24 @@ def discover(c, q, context):
             today=str(today),
             timezone=TZ.key,
         )
+        if key=="workouts":
+            date=str(today+dt.timedelta(days=2))
+            next_date=str(today+dt.timedelta(days=3))
+            run=dict(type="structured_run",label="Easy",steps=[dict(type="run",duration="remaining",target="free")])
+            selection=dict(date_local=date,ordinal=1,workout_code="REPLACE_FROM_PLAN")
+            out["preview_examples"]=dict(
+                single=dict(date_local=date,planned_miles=5,workout=run),
+                bulk=dict(templates=[run],calendar=[[date,0,5],[next_date]]),
+                replace=dict(**selection,change="replace",replacement=dict(planned_miles=4,workout=run)),
+                move=dict(**selection,change="reschedule",to_date=next_date),
+                cancel=dict(**selection,change="cancel"))
+            out["rules"]=[
+                "Send one example as preview params, no op. Choose real dates. Use plan query for date_local, ordinal and workout_code. Only future Coach sessions without actuals. modify uses replace format. delete removes one occurrence like cancel, never the library.",
+                "Bulk up to 42 distinct dates and 4096 bytes. Templates are workout objects or codes. Calendar rows use zero-based index and session miles. Rest annotations do not change Plan.",
+                "Types warmup/run/recovery/rest/cooldown. Free-text instructions on steps, description on workout. Native groups nest twice, 2-30 repeats. One remaining step only with fixed distances. For unknown distance use lap with a finish cue.",
+                "Use explicit refs like pace:HM in seconds/mile or pace:configuredMP set to goal. Target pace:$HM+10..$HM+15 or watts:$CP*90%. Never infer athlete paces. Confirm device support.",
+                "Show preview. After explicit approval call apply with draft_id, version and confirmed true. For verified edits apply stages only. Separately authorize garmin with same params. Poll status with draft_id only. Check each row, plan_changed and verified. Never repeat uncertain delivery."
+            ]
         if "id" in OPS[key]:
             out["selection"] = (
                 "Exact id or date. Omit both for latest indexed. Multiple runs on one date require id."
@@ -140,7 +158,7 @@ def discover(c, q, context):
             source_checked=utc(int(setting(c, "inventory_success", 0))),
             pending=int(setting(c, "scan_backlog", 0)),
         ),
-        start="Use brief for today, progress for economy, hill_history for strides, peak for a mile or bests, load for training, aggregate for custom stats. Use exercises for strength planning. Ask capabilities with topic=operation for exact keys and example.",
+        start="Use brief for today, progress for economy, hill_history for strides, peak for a mile or bests, load for training, aggregate for custom stats. For structured runs, bulk calendars and future changes ask capabilities topic workouts. Use exercises for strength planning. Ask capabilities with topic=operation for exact keys and example.",
         dates="Local YYYY-MM-DD. Through date inclusive, except plan starts on date. brief never substitutes another day.",
     )
     if context:

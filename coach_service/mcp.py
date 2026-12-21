@@ -104,9 +104,37 @@ def schemas():
         {"draft_id": string, "version": string, "confirmed": {"type": "boolean", "const": True}},
         ["draft_id", "version", "confirmed"],
     )
+    group2=_object({**group["properties"],"steps":_array({"oneOf":[step,group]},30)},["repeat","steps"])
+    workout=plan["properties"]["workout"]
+    workout["properties"]["steps"]["items"]={"anyOf":[step,group2,lift]}
+    workout["properties"]["type"]={"enum":["run","structured_run","strength"],"description":"Use structured_run for native groups, lap, remaining and explicit targets. Legacy run defaults to shorthand targets."}
+    group2["properties"]["between_only"]["description"]="Skip last recovery/rest. Up to two nested levels, 2-30 iterations."
+    workout["properties"]["refs"]["description"]="Athlete values by unit:name, e.g. pace:MP in seconds/mile. Set pace:configuredMP to goal for saved marathon goal."
+    choice=[{"required":["workout_code"]},{"required":["workout"]}]
+    replacement=_object({k:v for k,v in plan["properties"].items() if k!="date_local"},["planned_miles"])
+    replacement["oneOf"]=choice
+    preview=_object({
+        **plan["properties"],
+        "templates":_array({"oneOf":[string,workout]},42),
+        "calendar":_array({"type":"array","items":{"type":["string","number"]},"minItems":1,"maxItems":3,"description":"[date, zero-based template index, session miles] or [rest date]. Unique local dates."},42),
+        "ordinal":integer,
+        "change":{"enum":["modify","replace","reschedule","cancel","delete"],"description":"Select a future Coach session by plan date, ordinal and workout_code. Cancel/delete remove only the scheduled occurrence."},
+        "to_date":date,
+        "replacement":replacement,
+    },[])
+    preview["oneOf"]=[
+        {"required":["date_local","planned_miles"],"oneOf":choice},
+        {"required":["calendar","templates"]},
+        {"required":["change","date_local","ordinal","workout_code"],"oneOf":[
+            {"properties":{"change":{"enum":["modify","replace"]}},"required":["replacement"]},
+            {"properties":{"change":{"const":"reschedule"}},"required":["to_date"]},
+            {"properties":{"change":{"enum":["cancel","delete"]}}}
+        ]},
+    ]
+    approval["properties"]["authorization"]={"enum":["original_request","followup"]}
     return {
         "query": _object(query, ["op"]),
-        "preview": {"oneOf":[plan,_object({"templates":_array({"oneOf":[string,plan["properties"]["workout"]]},42),"calendar":_array({"type":"array","items":{"type":["string","number"]},"description":"[date, zero-based template index, miles] or [rest date]"},42)},["templates","calendar"])]},
+        "preview": preview,
         "apply": approval,
         "garmin": approval,
         "status": _object({"draft_id": string}, ["draft_id"]),
@@ -115,9 +143,9 @@ def schemas():
 
 DESCRIPTIONS = {
     "query": "Read Chronicle running analytics or Plan. Start with capabilities. Dates are local YYYY-MM-DD. Plan starts on date, other ranges end on date. Never infer rest from incomplete coverage.",
-    "preview": "Validate and save a 30-minute draft for one new run or strength workout (zero miles, see exercises). Supply an existing workout_code or a new workout with structured steps. No plan change or Garmin delivery.",
-    "apply": "Append the exact preview to Chronicle Plan only after explicit user approval of its date, mileage, and steps. No Garmin delivery.",
-    "garmin": "Queue the saved workout for the Garmin calendar only after separate explicit user approval. Check status for remote verification.",
+    "preview": "Preview one session, templates + calendar, or a future change. Query capabilities topic workouts for copyable examples. 4096 bytes, 30 minutes. No Plan change or delivery.",
+    "apply": "Approve the exact session, calendar or change after explicit consent. Verified edits await separate Garmin authorization.",
+    "garmin": "Queue approved sessions or future changes only after explicit Garmin approval. Check status for remote verification.",
     "status": "Read the approved plan and Garmin delivery status by draft_id. Only verified confirms a remote calendar match.",
 }
 

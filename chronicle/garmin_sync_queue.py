@@ -157,7 +157,12 @@ def deliver_running_workout(client, date_local, payload, receipt, record):
     except Exception:
         matches = []
     if len(matches) == 1:
-        record("verified")
+        item = matches[0]
+        sid = item.get("scheduleId") or item.get("scheduledWorkoutId") or item.get("id")
+        if str(sid).isdigit() and int(sid)>0:
+            record("verified",schedule_id=int(sid))
+        else:
+            record("verified")
     elif len(matches) > 1 or attempts >= 3:
         record("needs_review")
 

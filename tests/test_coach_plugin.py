@@ -45,7 +45,7 @@ class Plugin(unittest.TestCase):
         examples = [json.loads(s) for s in re.findall(r'\x60(\{"op":.*?\})\x60', ref)]
         advertised = schemas()["query"]["properties"]
         self.assertEqual(set(OPS), set(advertised["op"]["enum"]))
-        self.assertEqual({q["op"] for q in examples}, set(OPS) - {"capabilities"})
+        self.assertEqual({q["op"] for q in examples}, set(OPS))
         for q in examples:
             self.assertFalse(set(q) - OPS[q["op"]] - {"op"})
             self.assertFalse(set(q) - set(advertised))

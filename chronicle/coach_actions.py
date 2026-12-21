@@ -190,13 +190,7 @@ def _validate_date(settings, value):
         raise ValueError("Pick today or a future date")
 
 
-def _draft(settings, body, actor):
-    _keys(body, {"date_local", "planned_miles"}, {"workout_code", "workout"})
-    if ("workout_code" in body) == ("workout" in body):
-        raise ValueError("Provide either an existing code or new workout")
-    date = body["date_local"]
-    _validate_date(settings, date)
-    path = settings.processed_log_file
+def _resolve(path, body):
     miles = body["planned_miles"]
     if isinstance(body.get("workout"), dict) and body["workout"].get("type") == "structured_run":
         spec = {"miles": miles, **body["workout"]}
@@ -211,6 +205,18 @@ def _draft(settings, body, actor):
     if type(miles) not in (int, float) or not math.isfinite(miles) or (miles != 0 if strength else not 0.01 <= miles <= 200):
         raise ValueError("Strength requires zero miles. Runs require positive mileage.")
     remote = _remote(path, workout)
+    return body, workout, remote
+
+
+def _draft(settings, body, actor):
+    _keys(body, {"date_local", "planned_miles"}, {"workout_code", "workout"})
+    if ("workout_code" in body) == ("workout" in body):
+        raise ValueError("Provide either an existing code or new workout")
+    date = body["date_local"]
+    _validate_date(settings, date)
+    path = settings.processed_log_file
+    body, workout, remote = _resolve(path, body)
+    miles = body["planned_miles"]
     with storage._connect_runtime_db(path) as conn:
         conn.execute("BEGIN")
         day, sessions, base = _snapshot(conn, date)
@@ -229,6 +235,10 @@ def _draft(settings, body, actor):
         "new_total_miles": round((prior_miles or 0) + miles, 4),
         "garmin_enabled": settings.enable_garmin and settings.enable_coach_garmin_sync,
     }
+    return _save_preview(settings,body,actor,base,remote,preview,code)
+
+
+def _save_preview(settings,body,actor,base,remote,preview,code):
     if len(json.dumps(preview, ensure_ascii=True).encode()) > 5800:
         raise ValueError("Preview too large")
     draft = agent_store.create_draft(
@@ -358,11 +368,15 @@ def _receipt(settings, draft):
 def _attached(path, draft):
     preview = draft["validation"]["preview"]
     date = preview["date_local"]
+    day = storage.get_plan_day(path,date_local=date) or {}
+    if day.get("is_complete") or day.get("actual_total_miles") is not None:
+        return False
     sessions = storage.list_plan_sessions(path, start_date=date, end_date=date).get(date, [])
     return any(
         s["session_id"] == "coach-" + version(draft["draft_id"])
         and s["workout_code"] == preview["workout_code"]
         and s["planned_miles"] == preview["add_miles"]
+        and s.get("actual_miles") is None and not s.get("source_activity_id")
         for s in sessions
     )
 
@@ -508,6 +522,9 @@ def dispatch(settings, action, body, actor):
         return _calendar(settings, body, actor)
     if action in ("status", "apply", "garmin"):
         parent = _get(settings, body.get("draft_id"))
+        if "_change" in parent["payload"]:
+            from . import coach_changes
+            return coach_changes.action(settings,action,body,actor,parent)
         if parent["resource_kind"] == "coach_calendar":
             if action == "status":
                 _keys(body,{"draft_id"})
@@ -515,6 +532,9 @@ def dispatch(settings, action, body, actor):
     if action == "preview":
         from .prescription import PrescriptionError
         try:
+            if "change" in body:
+                from . import coach_changes
+                return coach_changes.prepare(settings,body,actor)
             return _draft(settings, body, actor)
         except PrescriptionError as exc:
             return {"error": str(exc), "code": "invalid_prescription"}, 400
@@ -572,25 +592,36 @@ def dispatch(settings, action, body, actor):
             key = "coach.delivery." + draft["draft_id"]
             if storage.get_runtime_value(path, key):
                 return _receipt(settings, draft), 200
-            pending = storage.get_runtime_value(path, "coach.pending")
-            backlog = storage.get_runtime_value(path, "coach.backlog", [])
-            if len(backlog)>=100:
-                raise Conflict("Delivery queue full")
-            if pending:
-                backlog.append(draft["draft_id"])
-            storage.set_runtime_values(
-                path,
-                {
-                    key: {"status": "queued", "remote_hash": version(remote)},
-                    "coach.pending": pending or draft["draft_id"], "coach.backlog": backlog,
-                },
-            )
-            if not storage.get_runtime_value(path, key):
-                raise RuntimeError("Queue unavailable")
+            _enqueue(path,draft["draft_id"],version(remote),{})
         agent_store.append_audit_event(
-            settings.state_dir, event_type="coach." + action, actor=actor, resource_id=draft["draft_id"], payload={"reported_authorization":consent,"version":body["version"]}
+            settings.state_dir,
+            event_type="coach." + action,
+            actor=actor,
+            resource_id=draft["draft_id"],
+            payload={"reported_authorization": consent, "version": body["version"]},
         )
         return _receipt(settings, draft), 202 if action == "garmin" else 200
+
+
+def _enqueue(path, draft_id, remote_hash, extra):
+    key = "coach.delivery." + draft_id
+    pending = storage.get_runtime_value(path, "coach.pending")
+    backlog = storage.get_runtime_value(path, "coach.backlog", [])
+    if len(backlog) >= 100:
+        raise Conflict("Delivery queue full")
+    if pending:
+        backlog.append(draft_id)
+    storage.set_runtime_values(
+        path,
+        {
+            **extra,
+            key: {"status": "queued", "remote_hash": remote_hash},
+            "coach.pending": pending or draft_id,
+            "coach.backlog": backlog,
+        },
+    )
+    if not storage.get_runtime_value(path, key):
+        raise RuntimeError("Queue unavailable")
 
 
 def process_pending(settings, get_client):
@@ -599,7 +630,11 @@ def process_pending(settings, get_client):
 
     path = settings.processed_log_file
     draft_id = storage.get_runtime_value(path, "coach.pending")
-    if not draft_id or not settings.enable_coach_garmin_sync or not settings.enable_garmin:
+    if (
+        not draft_id
+        or not settings.enable_coach_garmin_sync
+        or not settings.enable_garmin
+    ):
         return
     key = "coach.delivery." + draft_id
     owner = uuid4().hex
@@ -618,33 +653,69 @@ def process_pending(settings, get_client):
 
         try:
             draft = _get(settings, draft_id)
-            preview = draft["validation"]["preview"]
-            _validate_date(settings, preview["date_local"])
-            workout = workshop.get_workout_definition(path, preview["workout_code"], initialize=False)
-            if draft["status"] != "applied" or not _attached(path, draft) or not workout:
-                raise Conflict("Plan changed")
-            remote = _remote(path, workout)
-            if version(remote) != receipt["remote_hash"] or (
-                receipt["status"] in ("queued", "uploaded")
-                and time.time() > draft["validation"]["expires"]
-            ):
-                raise Conflict("Approval expired or definition changed")
-            client = get_client()
-            if "prescription" in workout and receipt["status"] == "queued":
-                day = dt.date.fromisoformat(preview["date_local"])
+            if receipt["status"] in ("verified", "needs_review"):
+                pass
+            elif draft["payload"].get("_change", {}).get("receipt"):
+                from . import coach_changes
+
                 try:
-                    items = client.get_scheduled_workouts(day.year, day.month)["calendarItems"]
-                    if not isinstance(items, list) or any(
-                        not isinstance(item, dict) or not item.get("date") or
-                        (item["date"] == day.isoformat() and
-                         (item.get("itemType") == "workout" or item.get("workoutId") or item.get("workout")))
-                        for item in items
-                    ):
-                        record("needs_review")
+                    coach_changes.deliver(
+                        settings, draft, get_client(), receipt, record
+                    )
+                except Conflict:
+                    record("needs_review", no_write=receipt["status"] == "queued")
                 except Exception:
-                    record("needs_review")
+                    # A failed read can be retried from its checkpoint. Never repeat a write.
+                    if receipt["status"] in ("queued", "checking", "scheduling"):
+                        coach_changes.retry_read(receipt, record)
+                    else:
+                        record("needs_review")
                     raise
-            deliver_running_workout(client, preview["date_local"], remote, receipt, record)
+            else:
+                preview = draft["validation"]["preview"]
+                _validate_date(settings, preview["date_local"])
+                workout = workshop.get_workout_definition(
+                    path, preview["workout_code"], initialize=False
+                )
+                if (
+                    draft["status"] != "applied"
+                    or not _attached(path, draft)
+                    or not workout
+                ):
+                    raise Conflict("Plan changed")
+                remote = _remote(path, workout)
+                if version(remote) != receipt["remote_hash"] or (
+                    receipt["status"] in ("queued", "uploaded")
+                    and time.time() > draft["validation"]["expires"]
+                ):
+                    raise Conflict("Approval expired or definition changed")
+                client = get_client()
+                if "prescription" in workout and receipt["status"] == "queued":
+                    day = dt.date.fromisoformat(preview["date_local"])
+                    try:
+                        items = client.get_scheduled_workouts(day.year, day.month)[
+                            "calendarItems"
+                        ]
+                        if not isinstance(items, list) or any(
+                            not isinstance(item, dict)
+                            or not item.get("date")
+                            or (
+                                item["date"] == day.isoformat()
+                                and (
+                                    item.get("itemType") == "workout"
+                                    or item.get("workoutId")
+                                    or item.get("workout")
+                                )
+                            )
+                            for item in items
+                        ):
+                            record("needs_review")
+                    except Exception:
+                        record("needs_review")
+                        raise
+                deliver_running_workout(
+                    client, preview["date_local"], remote, receipt, record
+                )
         except (ValueError, KeyError, TypeError):
             record("needs_review")
         if receipt["status"] in ("verified", "needs_review"):
@@ -655,9 +726,16 @@ def process_pending(settings, get_client):
                 resource_id=draft_id,
             )
             with _lock(path):
+                if receipt.get("no_write"):
+                    storage.delete_runtime_value(
+                        path, "coach.edit." + draft["payload"]["_change"]["old"]
+                    )
                 backlog = storage.get_runtime_value(path, "coach.backlog", [])
                 if backlog:
-                    storage.set_runtime_values(path, {"coach.pending": backlog[0], "coach.backlog": backlog[1:]})
+                    storage.set_runtime_values(
+                        path,
+                        {"coach.pending": backlog[0], "coach.backlog": backlog[1:]},
+                    )
                 else:
                     storage.delete_runtime_value(path, "coach.pending")
     finally:

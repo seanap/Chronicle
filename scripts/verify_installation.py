@@ -46,6 +46,9 @@ async def acceptance():
     assert brief["data"]["n"]==1 and abs(brief["data"]["runs"][0]["m"]-2000)<1
     assert len(json.dumps(brief))<7500
     if "preview" in actions:
+        examples=(await ask("query",op="capabilities",topic="workouts"))["data"]["preview_examples"]
+        batch=await ask("preview",**examples["bulk"])
+        assert batch["status"]=="preview" and len(batch["calendar"])==2
         day=str(datetime.date.today()+datetime.timedelta(days=4 if "garmin" in actions else 3))
         draft=await ask("preview",date_local=day,planned_miles=3,
              workout={"label":"Disposable","steps":[{"type":"run","duration":"3mi"}]})
@@ -54,6 +57,10 @@ async def acceptance():
         assert (await ask("apply",**approval))["garmin"]=="not_requested"
         data=(await ask("query",op="plan",date=day,days=1))["data"]["days"]
         assert len(data)==1 and len(data[0]["sessions"])==1
+        session=data[0]["sessions"][0]
+        change=dict(examples["cancel"],date_local=day,ordinal=session["ordinal"],workout_code=session["workout_code"])
+        draft=await ask("preview",**change)
+        assert (await ask("apply",confirmed=True,draft_id=draft["draft_id"],version=draft["version"]))["plan_changed"]
     print("Upstream restricted handler verified",sorted(actions),len(caps["operations"]))
 asyncio.run(acceptance())
 """

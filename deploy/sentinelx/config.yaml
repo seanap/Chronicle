@@ -47,7 +47,7 @@ local_apis:
           Read personal Chronicle running analytics. Send flat params with op.
           Start with capabilities for actual operations and enabled actions.
           Use brief for today, progress for economy, hill_history for strides,
-          peak for mile evidence. Add topic to capabilities for syntax. No secrets.
+          peak for mile evidence. Use capabilities topic workouts for preview examples. No secrets.
         params:
           type: object
           required: [op]
@@ -57,41 +57,241 @@ local_apis:
           additionalProperties: true
       preview:
         method: chronicle.preview
-        description: >-
-          Save a 30-minute running workout draft only when enabled. Use workout_code
-          OR workout with label and steps. Show the exact preview before applying.
+        description: Preview one session, templates + calendar, or a future change. Query capabilities topic
+          workouts for copyable examples. 4096 bytes, 30 minutes. No Plan change or delivery.
         params:
           type: object
-          required: [date_local, planned_miles]
           properties:
-            date_local: {type: string, format: date}
-            planned_miles: {type: number}
-            workout_code: {type: string}
-            workout:
+            date_local: &id007
+              type: string
+              format: date
+            planned_miles: &id002
+              type: number
+            workout_code: &id001
+              type: string
+            workout: &id006
               type: object
-              description: "label plus steps, e.g. [{type: run, duration: 400m, repeat: 4, recovery: 60s, target: H(z2)}]"
+              properties:
+                label: *id001
+                type:
+                  enum:
+                  - run
+                  - structured_run
+                  - strength
+                  description: Use structured_run for native groups, lap, remaining and explicit targets. Legacy
+                    run defaults to shorthand targets.
+                description: *id001
+                refs:
+                  type: object
+                  additionalProperties:
+                    oneOf:
+                    - *id002
+                    - const: goal
+                  description: Athlete values by unit:name, e.g. pace:MP in seconds/mile. Set pace:configuredMP
+                    to goal for saved marathon goal.
+                steps:
+                  type: array
+                  items:
+                    anyOf:
+                    - &id004
+                      type: object
+                      properties:
+                        type:
+                          type: string
+                          enum:
+                          - warmup
+                          - run
+                          - recovery
+                          - rest
+                          - cooldown
+                        duration:
+                          type: string
+                          description: structured_run also accepts lap, remaining, 140bpm, 250watts. e.g. 10min,
+                            60s, 400m, 5km or 1mi
+                        target:
+                          type: string
+                          description: structured_run uses free, pace:420-430 (s/mi), bpm:z2, watts:z3, rpm:180
+                            or pace:$MP+15 with refs {pace:MP:420}. Legacy H(z2) or Chronicle pace P($strength)
+                        repeat: &id003
+                          type: integer
+                        recovery: *id001
+                        instructions: *id001
+                      required:
+                      - type
+                      - duration
+                      additionalProperties: false
+                    - type: object
+                      properties:
+                        between_only: &id005
+                          type: boolean
+                          description: Skip last recovery/rest. Up to two nested levels, 2-30 iterations.
+                        repeat: *id003
+                        steps:
+                          type: array
+                          items:
+                            oneOf:
+                            - *id004
+                            - type: object
+                              properties:
+                                between_only: *id005
+                                repeat: *id003
+                                steps:
+                                  type: array
+                                  items: *id004
+                                  maxItems: 30
+                              required:
+                              - repeat
+                              - steps
+                              additionalProperties: false
+                          maxItems: 30
+                      required:
+                      - repeat
+                      - steps
+                      additionalProperties: false
+                    - type: object
+                      properties:
+                        exercise: *id001
+                        reps: *id003
+                        seconds: *id003
+                        kg: *id002
+                        instructions: *id001
+                        sets: *id003
+                        rest_s: *id003
+                        superset:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              exercise: *id001
+                              reps: *id003
+                              seconds: *id003
+                              kg: *id002
+                              instructions: *id001
+                            required:
+                            - exercise
+                            additionalProperties: false
+                          maxItems: 6
+                      required: []
+                      additionalProperties: false
+                  maxItems: 30
+              required:
+              - label
+              - steps
+              additionalProperties: false
+            templates:
+              type: array
+              items:
+                oneOf:
+                - *id001
+                - *id006
+              maxItems: 42
+            calendar:
+              type: array
+              items:
+                type: array
+                items:
+                  type:
+                  - string
+                  - number
+                minItems: 1
+                maxItems: 3
+                description: '[date, zero-based template index, session miles] or [rest date]. Unique local
+                  dates.'
+              maxItems: 42
+            ordinal: *id003
+            change:
+              enum:
+              - modify
+              - replace
+              - reschedule
+              - cancel
+              - delete
+              description: Select a future Coach session by plan date, ordinal and workout_code. Cancel/delete
+                remove only the scheduled occurrence.
+            to_date: *id007
+            replacement:
+              type: object
+              properties:
+                planned_miles: *id002
+                workout_code: *id001
+                workout: *id006
+              required:
+              - planned_miles
+              additionalProperties: false
+              oneOf: &id008
+              - required:
+                - workout_code
+              - required:
+                - workout
+          required: []
           additionalProperties: false
+          oneOf:
+          - required:
+            - date_local
+            - planned_miles
+            oneOf: *id008
+          - required:
+            - calendar
+            - templates
+          - required:
+            - change
+            - date_local
+            - ordinal
+            - workout_code
+            oneOf:
+            - properties:
+                change:
+                  enum:
+                  - modify
+                  - replace
+              required:
+              - replacement
+            - properties:
+                change:
+                  const: reschedule
+              required:
+              - to_date
+            - properties:
+                change:
+                  enum:
+                  - cancel
+                  - delete
       status:
         method: chronicle.status
-        description: "Check saved workout and Garmin delivery. Only verified means confirmed on the remote calendar."
+        description: Read the approved plan and Garmin delivery status by draft_id. Only verified confirms a
+          remote calendar match.
         params:
           type: object
-          required: [draft_id]
           properties:
-            draft_id: {type: string}
+            draft_id:
+              type: string
+          required:
+          - draft_id
           additionalProperties: false
       apply:
         method: chronicle.apply
-        description: "Append the preview to Chronicle Plan only after explicit approval of the exact draft. No Garmin send."
-        params: &approval
+        description: Approve the exact session, calendar or change after explicit consent. Verified edits await
+          separate Garmin authorization.
+        params: &id010
           type: object
-          required: [draft_id, version, confirmed]
           properties:
-            draft_id: {type: string}
-            version: {type: string}
-            confirmed: {type: boolean, const: true}
+            draft_id: &id009
+              type: string
+            version: *id009
+            confirmed:
+              type: boolean
+              const: true
+            authorization:
+              enum:
+              - original_request
+              - followup
+          required:
+          - draft_id
+          - version
+          - confirmed
           additionalProperties: false
       garmin:
         method: chronicle.garmin
-        description: "Only after separate user approval send an applied workout to the Garmin calendar. Check status afterward."
-        params: *approval
+        description: Queue approved sessions or future changes only after explicit Garmin approval. Check status
+          for remote verification.
+        params: *id010

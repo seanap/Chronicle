@@ -59,6 +59,14 @@ def verify(path, target=SOCKET, *, actions=None):
         or any(a.method != "chronicle." + k or a.select for k, a in endpoint.actions.items())
     ):
         raise SystemExit("Refusing unexpected endpoint or action")
+    if "preview" in actions:
+        schema = endpoint.actions["preview"].params_schema or {}
+        fields = {"date_local", "planned_miles", "workout_code", "workout", "templates",
+                  "calendar", "change", "ordinal", "replacement", "to_date"}
+        if set(schema.get("properties", {})) != fields or schema.get("required") or len(schema.get("oneOf", [])) != 3:
+            raise SystemExit("Outdated Chronicle preview policy. Install the matching release policy.")
+        if "authorization" not in endpoint.actions["apply"].params_schema["properties"]:
+            raise SystemExit("Outdated Chronicle approval policy")
     return registry["local_api"]
 
 

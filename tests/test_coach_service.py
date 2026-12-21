@@ -444,6 +444,160 @@ class CoachAPI(unittest.TestCase):
         storage.set_plan_setting(self.path, "pace_workshop.marathon_goal", "3:31:00")
         self.assertEqual(self.send("apply", ack, "fixture-write").status_code, 409)
 
+    def test_discovered_future_lifecycle(self):
+        examples = self.ask(op="capabilities", topic="workouts")["preview_examples"]
+        self.proposal = examples["bulk"]
+        self.apply()
+        date = self.proposal["calendar"][0][0]
+        for example in ("replace", "move", "cancel"):
+            session = self.ask(op="plan", date=date, days=1)["days"][0]["sessions"][0]
+            self.proposal = dict(
+                examples[example],
+                date_local=date,
+                ordinal=session["ordinal"],
+                workout_code=session["workout_code"],
+            )
+            ack = self.apply()
+            self.assertTrue(
+                self.send("apply", ack, "fixture-write").get_json()["plan_changed"]
+            )
+            date = self.proposal.get("to_date", date)
+        self.assertFalse(
+            storage.list_plan_sessions(self.path, start_date=date, end_date=date).get(
+                date
+            )
+        )
+
+    def test_managed_garmin_lifecycle(self):
+        ack = self.enqueue()
+        remote = Mock()
+        entries = []
+
+        def schedule(wid, date):
+            entries.append(
+                dict(date=date, id=wid + 100, workoutId=wid, itemType="workout")
+            )
+
+        def detail(sid):
+            item = next(x for x in entries if x["id"] == sid)
+            return dict(
+                calendarDate=item["date"], workout=dict(workoutId=item["workoutId"])
+            )
+
+        def move(sid, date):
+            next(x for x in entries if x["id"] == sid)["date"] = date
+            raise TimeoutError()
+
+        def remove(sid):
+            entries.remove(next(x for x in entries if x["id"] == sid))
+
+        remote.upload_workout.side_effect = [dict(workoutId=11), dict(workoutId=12)]
+        remote.schedule_workout.side_effect = schedule
+        remote.get_scheduled_workouts.side_effect = lambda *args: dict(
+            calendarItems=entries
+        )
+        remote.get_scheduled_workout_by_id.side_effect = detail
+        remote.reschedule_workout.side_effect = move
+        remote.unschedule_workout.side_effect = remove
+
+        def tick():
+            coach_actions.process_pending(self.settings, lambda: remote)
+
+        tick()
+        self.assertEqual(self.status(ack), "verified")
+        date = self.day
+        tomorrow = str(dt.date.fromisoformat(date) + dt.timedelta(days=1))
+        schedule(44, date)
+        for op, fields in [
+            ("reschedule", dict(to_date=tomorrow)),
+            (
+                "modify",
+                dict(
+                    replacement=dict(
+                        planned_miles=4,
+                        workout=dict(
+                            type="structured_run",
+                            label="New",
+                            steps=[dict(type="run", duration="remaining")],
+                        ),
+                    )
+                ),
+            ),
+            ("delete", {}),
+        ]:
+            session = storage.list_plan_sessions(
+                self.path, start_date=date, end_date=date
+            )[date][0]
+            self.proposal = dict(
+                date_local=date,
+                ordinal=session["ordinal"],
+                workout_code=session["workout_code"],
+                change=op,
+                **fields,
+            )
+            ack = self.preview()
+            self.assertEqual(self.send("garmin", ack, "fixture-write").status_code, 409)
+            self.assertFalse(
+                self.send("apply", ack, "fixture-write").get_json()["plan_changed"]
+            )
+            self.assertEqual(self.send("garmin", ack, "fixture-write").status_code, 202)
+            tick()
+            self.assertEqual(self.status(ack), "verified")
+            self.assertTrue(
+                self.send("garmin", ack, "fixture-write").get_json()["plan_changed"]
+            )
+            tick()
+            date = tomorrow
+        self.assertEqual([x["workoutId"] for x in entries], [44])
+        remote.reschedule_workout.assert_called_once_with(111, tomorrow)
+        self.assertEqual(remote.unschedule_workout.call_count, 2)
+        remote.delete_workout.assert_not_called()
+
+    def test_changed_or_completed_session_rejected(self):
+        ack = self.apply()
+        session = storage.list_plan_sessions(
+            self.path, start_date=self.day, end_date=self.day
+        )[self.day][0]
+        self.proposal = dict(
+            date_local=self.day,
+            ordinal=session["ordinal"],
+            workout_code=session["workout_code"],
+            change="cancel",
+        )
+        edit = self.preview()
+        with storage._connect_runtime_db(self.path) as conn:
+            conn.execute("UPDATE plan_sessions SET actual_miles=2")
+        self.assertEqual(self.send("apply", edit, "fixture-write").status_code, 409)
+        self.assertEqual(self.send("preview", self.proposal).status_code, 409)
+        self.assertEqual(self.send("garmin", ack, "fixture-write").status_code, 409)
+
+    def test_changed_schedule_identity_blocks_delete_and_allows_fresh_preview(self):
+        original = self.enqueue()
+        remote = Mock()
+        item = dict(date=self.day, id=14, workoutId=9)
+        remote.upload_workout.return_value = dict(workoutId=9)
+        remote.get_scheduled_workouts.return_value = dict(calendarItems=[item])
+        remote.get_scheduled_workout_by_id.return_value = dict(
+            calendarDate=self.day, workout=dict(workoutId=9)
+        )
+        coach_actions.process_pending(self.settings, lambda: remote)
+        self.assertEqual(self.status(original), "verified")
+        row = storage.list_plan_sessions(
+            self.path, start_date=self.day, end_date=self.day
+        )[self.day][0]
+        self.proposal = dict(
+            change="delete",
+            date_local=self.day,
+            ordinal=row["ordinal"],
+            workout_code=row["workout_code"],
+        )
+        edit = self.enqueue()
+        item["id"] = 15
+        coach_actions.process_pending(self.settings, lambda: remote)
+        self.assertEqual(self.status(edit), "needs_review")
+        remote.unschedule_workout.assert_not_called()
+        self.preview()
+
     def test_no_repost_on_uncertain_garmin_outcome(self):
         ack = self.enqueue()
         remote = Mock()
