@@ -102,3 +102,5 @@ The worker scans every minute. Use `scan` for one offline pass of up to 40 files
 - Optional recovery uses local-only `STATE_DIR/coach-private/observations.db`. Supply `sleep_h`, `resting_hr`, `hrv_ms`, boolean `swelling` and optional 0–10 ratings named `patellar_before`, `patellar_during`, `patellar_next_morning` or the matching `lateral_` fields. The CLI shows prior 28-day medians and counts. No REST, MCP or Drive query can retrieve this diary. An empty object clears the specified date.
 
 The read-only query vocabulary has no endpoint for file import, correction approval, arbitrary scripts or free-form notes. Keep source files, exports, logs, state backups and access keys out of Git and image contexts.
+
+See [structured running and calendar requests](../ai/chronicle-api/skills/chronicle-api/references/queries.md#structured-running-and-calendars) for native groups, pacing, mileage checks, plan approval and delivery limits.

@@ -79,3 +79,5 @@ The [SentinelX local API handler](https://github.com/pensados/sentinelx-cloud-co
 | Request a morning run | `{"host_id":"docker","operation":"call","endpoint":"chronicle","action":"query","params":{"op":"brief","part":"morning"}}` |
 
 Use the [query examples](../ai/chronicle-api/skills/chronicle-api/references/queries.md) as `params`. The four other action names are `preview`, `apply`, `status` and `garmin`. Use the common [approval workflow](COACH.md#scheduling-and-delivery). A listed method may still be disabled by the worker. Check both the outer SentinelX result and inner Chronicle data and errors. Watch synchronization remains a separate device check.
+
+See [structured running and calendar requests](../ai/chronicle-api/skills/chronicle-api/references/queries.md#structured-running-and-calendars) for native groups, pacing, mileage checks, plan approval and delivery limits.

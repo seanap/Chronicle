@@ -148,6 +148,21 @@ class Local(unittest.TestCase):
         status = self.call("status", {"draft_id": ack["draft_id"]})["result"]
         self.assertEqual(status["garmin"], "not_requested")
 
+    def test_calendar_prescriptions(self):
+        template = dict(type="structured_run",label="Cruise",refs={"pace:MP":420},
+            steps=[dict(type="warmup",duration="1mi"),dict(repeat=8,between_only=True,
+            steps=[dict(type="run",duration="800m",target="pace:$MP+15"),
+                   dict(type="recovery",duration="400m")]),dict(type="cooldown",duration="remaining")])
+        dates=[str(dt.date.fromisoformat(self.day)+dt.timedelta(days=i)) for i in range(42)]
+        body=dict(templates=[template],calendar=[[d,0,9] if i%7 else [d] for i,d in enumerate(dates)])
+        result=self.call("preview",body)["result"]
+        ack=dict(draft_id=result["draft_id"],version=result["version"],confirmed=True)
+        for _ in range(2):
+            rows=self.call("apply",ack)["result"]["sessions"]
+            self.assertEqual(len(rows),36)
+            self.assertTrue(all(r[1]=="applied" for r in rows))
+        self.assertEqual(self.call("status",dict(draft_id=ack["draft_id"]))["result"]["sessions"],rows)
+
     def test_named_methods_and_mount(self):
         base = Path(__file__).resolve().parents[1] / "deploy"
         doc = yaml.safe_load((base / "sentinelx/config.yaml").read_text())

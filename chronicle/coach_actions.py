@@ -91,10 +91,16 @@ def _steps(items, *, grouped=False):
 
 
 def _new_workout(spec):
-    _keys(spec, {"label", "steps"}, {"type"})
+    advanced = isinstance(spec, dict) and spec.get("type") == "structured_run"
+    _keys(spec, {"label", "steps"}, {"type","refs","description","miles"} if advanced else {"type"})
     label = spec["label"]
     if not isinstance(label, str) or not re.fullmatch(r"[\w ,.()+-]{1,60}", label) or not label.strip():
         raise ValueError("Invalid workout label")
+    if advanced:
+        from copy import deepcopy
+        text = yaml.safe_dump(dict(workout_id="coach-"+version(spec)[:16],
+            workout=dict(type="Run", name=label, steps=deepcopy(spec["steps"]), prescription=spec)))
+        return workshop.parse_workout_yaml_document(text), text
     if spec.get("type") == "strength":
         text = yaml.safe_dump({"workout_id":"coach-"+version(spec)[:16], "run_type_default":"Strength",
             "workout":{"type":"Strength","name":label,"steps":spec["steps"]}}, sort_keys=False)
@@ -125,7 +131,20 @@ def _definition(path, body):
     return workout, text
 
 
+def _goal_pace(path):
+    from .pace_workshop import parse_duration_to_seconds
+    from .prescription import MILE, PrescriptionError
+
+    goal = storage.get_plan_setting(path, "pace_workshop.marathon_goal", None)
+    if not goal:
+        raise PrescriptionError("Configure a marathon goal or supply an explicit pace:MP")
+    return parse_duration_to_seconds(goal) * MILE / 42195
+
+
 def _remote(path, workout):
+    refs = workout.get("prescription", {}).get("refs", {})
+    if "pace:configuredMP" in refs and refs["pace:configuredMP"] != _goal_pace(path):
+        raise Conflict("Marathon goal changed. Preview again.")
     if workout.get("workout_type") == "strength":
         from .strength import payload
         return payload(workout)
@@ -139,6 +158,11 @@ def workout_details(path, workout, remote):
             garmin_steps=len(remote["workoutSegments"][0]["workoutSteps"]),
             target_units="kg, seconds, reps. rest_s between rounds only. Estimated time assumes 3 s/rep.")
     goal = storage.get_plan_setting(path, "pace_workshop.marathon_goal", DEFAULT_MARATHON_GOAL)
+    if "prescription" in workout:
+        from .prescription import compile_run
+        spec = workout["prescription"]
+        return dict(**spec, calculated=compile_run(spec)[1],
+                    warning="Device support unverified. Null totals depend on execution.")
     resolved = workshop.collect_workout_target_references(workout, goal)
     return {
         "label": workout["label"],
@@ -173,8 +197,16 @@ def _draft(settings, body, actor):
     date = body["date_local"]
     _validate_date(settings, date)
     path = settings.processed_log_file
-    workout, _ = _definition(path, body)
     miles = body["planned_miles"]
+    if isinstance(body.get("workout"), dict) and body["workout"].get("type") == "structured_run":
+        spec = {"miles": miles, **body["workout"]}
+        refs = spec.get("refs", {})
+        if isinstance(refs, dict) and refs.get("pace:configuredMP") == "goal":
+            spec["refs"] = {**refs, "pace:configuredMP": _goal_pace(path)}
+        body = dict(body, workout=spec)
+    workout, _ = _definition(path, body)
+    if "prescription" in workout and workout["prescription"].get("miles") != miles:
+        raise ValueError("Re-preview with matching mileage")
     strength = workout["workout_type"]=="strength"
     if type(miles) not in (int, float) or not math.isfinite(miles) or (miles != 0 if strength else not 0.01 <= miles <= 200):
         raise ValueError("Strength requires zero miles. Runs require positive mileage.")
@@ -303,7 +335,7 @@ def _get(settings, draft_id):
     if not isinstance(draft_id, str) or not re.fullmatch(r"draft_\d{8}T\d{6}Z_[a-f0-9]{8}", draft_id):
         raise ValueError("Invalid draft ID")
     draft = agent_store.get_draft(settings.state_dir, draft_id)
-    if not draft or draft.get("resource_kind") != "coach_session" or not draft.get("validation"):
+    if not draft or draft.get("resource_kind") not in ("coach_session","coach_calendar") or not draft.get("validation"):
         raise Conflict("Preview is unavailable or was edited")
     return draft
 
@@ -335,9 +367,157 @@ def _attached(path, draft):
     )
 
 
+def _calendar(settings, body, actor):
+    _keys(body, {"templates", "calendar"})
+    templates, rows = body["templates"], body["calendar"]
+    if (
+        not isinstance(templates, list)
+        or not isinstance(rows, list)
+        or not 1 <= len(rows) <= 42
+    ):
+        raise ValueError()
+    children = []
+    summary = []
+    dates = set()
+    for index, row in enumerate(rows):
+        if not isinstance(row, list) or len(row) not in (1, 3):
+            raise ValueError()
+        date = row[0]
+        _validate_date(settings, date)
+        if date in dates:
+            raise Conflict("Use separate previews for multiple sessions on one date")
+        dates.add(date)
+        if len(row) == 1:
+            summary.append([date, "rest annotation only"])
+            continue
+        _, slot, miles = row
+        if type(slot) != int or not 0 <= slot < len(templates):
+            raise ValueError()
+        template = templates[slot]
+        data = (
+            {"workout_code": template}
+            if isinstance(template, str)
+            else {"workout": template}
+        )
+        try:
+            result, _ = _draft(
+                settings, dict(date_local=date, planned_miles=miles, **data), actor
+            )
+        except ValueError as exc:
+            from .prescription import PrescriptionError
+
+            reason = (
+                str(exc)
+                if isinstance(exc, (Conflict, PrescriptionError))
+                else "Check date, mileage and template"
+            )
+            raise Conflict(f"Row {index + 1}: {reason}") from exc
+        preview = result["preview"]
+        if not children:
+            first_expiry = result["expires_utc"]
+        children.append([result["draft_id"], result["version"]])
+        summary.append(
+            [
+                date,
+                slot,
+                miles,
+                preview["new_total_miles"],
+                preview["previous_sessions"],
+                preview.get("calculated", {}).get("total_m"),
+            ]
+        )
+    if not children:
+        raise ValueError()
+    parent = agent_store.create_draft(
+        settings.state_dir,
+        resource_kind="coach_calendar",
+        payload={"children": children},
+        base_version=version(children),
+        requested_by=actor,
+        source="coach",
+        title="Running calendar",
+    )
+    key = parent["draft_id"]
+    token = version([key, children])
+    agent_store.update_draft(
+        settings.state_dir,
+        key,
+        status="validated",
+        validation={"valid": True, "version": token},
+    )
+    return dict(
+        draft_id=key,
+        version=token,
+        status="preview",
+        calendar=summary,
+        columns=[
+            "date",
+            "template",
+            "add_mi",
+            "day_mi",
+            "prior_sessions",
+            "exact_m_or_null",
+        ],
+        expires_by=first_expiry,
+    ), 201
+
+
+def _calendar_action(settings, action, body, actor, parent):
+    children = parent["payload"]["children"]
+    token = version([parent["draft_id"], children])
+    if token != parent["validation"]["version"]:
+        raise Conflict("Calendar changed")
+    if action != "status":
+        _keys(body, {"draft_id", "version", "confirmed"}, {"authorization"})
+        if body["version"] != token or body["confirmed"] is not True:
+            raise ValueError()
+    rows = []
+    failed = False
+    for key, expected in children:
+        child = _get(settings, key)
+        if (
+            child["resource_kind"] != "coach_session"
+            or child["validation"]["version"] != expected
+        ):
+            raise Conflict("Session changed")
+        if action != "status":
+            try:
+                result, status = dispatch(
+                    settings, action, dict(body, draft_id=key, version=expected), actor
+                )
+                if status >= 400:
+                    return result, status
+            except Conflict:
+                failed = True
+                rows.append(
+                    [
+                        child["validation"]["preview"]["date_local"],
+                        "conflict",
+                        "check status",
+                    ]
+                )
+                continue
+        else:
+            result = _receipt(settings, child)
+        rows.append([result["date_local"], result["status"], result["garmin"]])
+    return dict(status="partial" if failed else "processed", sessions=rows), 200
+
+
 def dispatch(settings, action, body, actor):
+    if action == "preview" and "calendar" in body:
+        return _calendar(settings, body, actor)
+    if action in ("status", "apply", "garmin"):
+        parent = _get(settings, body.get("draft_id"))
+        if parent["resource_kind"] == "coach_calendar":
+            if action == "status":
+                _keys(body,{"draft_id"})
+            return _calendar_action(settings,action,body,actor,parent)
     if action == "preview":
-        return _draft(settings, body, actor)
+        from .prescription import PrescriptionError
+        try:
+            return _draft(settings, body, actor)
+        except PrescriptionError as exc:
+            return {"error": str(exc), "code": "invalid_prescription"}, 400
     if action == "status":
         _keys(body, {"draft_id"})
         return _receipt(settings, _get(settings, body["draft_id"])), 200
@@ -392,16 +572,20 @@ def dispatch(settings, action, body, actor):
             key = "coach.delivery." + draft["draft_id"]
             if storage.get_runtime_value(path, key):
                 return _receipt(settings, draft), 200
-            if storage.get_runtime_value(path, "coach.pending"):
-                raise Conflict("Another delivery is pending")
+            pending = storage.get_runtime_value(path, "coach.pending")
+            backlog = storage.get_runtime_value(path, "coach.backlog", [])
+            if len(backlog)>=100:
+                raise Conflict("Delivery queue full")
+            if pending:
+                backlog.append(draft["draft_id"])
             storage.set_runtime_values(
                 path,
                 {
                     key: {"status": "queued", "remote_hash": version(remote)},
-                    "coach.pending": draft["draft_id"],
+                    "coach.pending": pending or draft["draft_id"], "coach.backlog": backlog,
                 },
             )
-            if storage.get_runtime_value(path, "coach.pending") != draft["draft_id"]:
+            if not storage.get_runtime_value(path, key):
                 raise RuntimeError("Queue unavailable")
         agent_store.append_audit_event(
             settings.state_dir, event_type="coach." + action, actor=actor, resource_id=draft["draft_id"], payload={"reported_authorization":consent,"version":body["version"]}
@@ -445,7 +629,22 @@ def process_pending(settings, get_client):
                 and time.time() > draft["validation"]["expires"]
             ):
                 raise Conflict("Approval expired or definition changed")
-            deliver_running_workout(get_client(), preview["date_local"], remote, receipt, record)
+            client = get_client()
+            if "prescription" in workout and receipt["status"] == "queued":
+                day = dt.date.fromisoformat(preview["date_local"])
+                try:
+                    items = client.get_scheduled_workouts(day.year, day.month)["calendarItems"]
+                    if not isinstance(items, list) or any(
+                        not isinstance(item, dict) or not item.get("date") or
+                        (item["date"] == day.isoformat() and
+                         (item.get("itemType") == "workout" or item.get("workoutId") or item.get("workout")))
+                        for item in items
+                    ):
+                        record("needs_review")
+                except Exception:
+                    record("needs_review")
+                    raise
+            deliver_running_workout(client, preview["date_local"], remote, receipt, record)
         except (ValueError, KeyError, TypeError):
             record("needs_review")
         if receipt["status"] in ("verified", "needs_review"):
@@ -455,6 +654,11 @@ def process_pending(settings, get_client):
                 actor="worker",
                 resource_id=draft_id,
             )
-            storage.delete_runtime_value(path, "coach.pending")
+            with _lock(path):
+                backlog = storage.get_runtime_value(path, "coach.backlog", [])
+                if backlog:
+                    storage.set_runtime_values(path, {"coach.pending": backlog[0], "coach.backlog": backlog[1:]})
+                else:
+                    storage.delete_runtime_value(path, "coach.pending")
     finally:
         storage.release_runtime_lock(path, "coach.send", owner)

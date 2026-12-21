@@ -33,7 +33,7 @@ GUIDE = {
     "track": "Local measured lane and track marks required. Compares true mile splits including the final 9.344 m.",
     "treadmill": "Requires local belt speed and incline annotations. Optional lag_s 0–90 for HR.",
     "gap": "Show recorded grade-adjusted speed only if Garmin source and metadata support it.",
-    "workouts": "Existing running workout codes and labels. offset 0+, limit 1–20. Instead supply workout_code to inspect its steps, resolved targets and Garmin step count.",
+    "workouts": "Preview workout type structured_run with label, description, refs (e.g. pace:MP = athlete seconds/mile), steps {type:run,duration:1mi,target:pace:$MP+15,instructions:cue}. Also lap, remaining, 150bpm, 250watts, min/s/m/km. Targets free, bpm:z2, watts:200-230, rpm:180, pace:420-430. Groups {repeat:8,steps:[...],between_only:true} end with recovery. Bulk preview {templates:[workout or code],calendar:[[YYYY-MM-DD,index0,miles],[restDate]]}. Existing running workout codes and labels. offset 0+, limit 1–20. Instead supply workout_code to inspect its steps, resolved targets and Garmin step count.",
     "paces": "Named training targets from Chronicle Pace Workshop. Check configured before using a default.",
     "equivalent": "Pace Workshop race equivalency table. distance 1mi/2mi/5k/10k/15k/10mi/hm/marathon. race_time M:SS or H:MM:SS. Not a readiness score.",
     "training": "Latest Chronicle training snapshot, with its own timestamp. No historical or on-demand provider fetch.",

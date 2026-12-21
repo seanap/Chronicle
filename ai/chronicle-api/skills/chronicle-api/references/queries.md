@@ -64,3 +64,38 @@ A new structured running workout can use seconds, minutes, metres, kilometres or
 ```
 
 Respect the returned expiration. Request status with the returned draft ID only. Follow the approval sequence in SKILL.md before any plan or calendar change.
+
+## Structured running and calendars
+
+Use query op capabilities with topic workouts. Use preview with a single date_local, planned_miles and workout, or this compact plan. Replace dates with future local dates.
+
+```json
+{
+  "templates": [
+    {"type":"structured_run","label":"Track","description":"Flat track. Keep shoulders relaxed.",
+     "refs":{"pace:MP":420},
+     "steps":[
+       {"type":"warmup","duration":"1mi"},
+       {"repeat":8,"between_only":true,"steps":[
+         {"type":"run","duration":"800m","target":"pace:$MP"},
+         {"type":"recovery","duration":"400m"}
+       ]},
+       {"type":"cooldown","duration":"remaining"}
+     ]},
+    {"type":"structured_run","label":"Easy","steps":[{"type":"run","duration":"remaining","target":"free"}]}
+  ],
+  "calendar":[["2030-01-07",0,9],["2030-01-08"],["2030-01-09",1,5]]
+}
+```
+
+Each row holds local date, zero-based template index and session miles. A date alone annotates rest in the preview only. Existing workout codes can replace template objects. Use one row per date and up to 42 rows within 4096 bytes. Preview additional same-day sessions separately after applying the first. Read plan first. New miles add to existing mileage. Only include approved optional sessions.
+
+Review templates with the athlete alongside calendar totals. Use a single preview for detailed calculations per step type. A null total means unknown. Show instructions and resolve ambiguities before approval. One approved parent draft_id and version covers every listed session for apply. Obtain explicit Garmin authorization for the plan and call garmin separately with that same pair and confirmed true. Use status with the parent draft_id. Rows show date, local state and remote state. Changes commit per session. Inspect partial results before proceeding. Never replace an uncertain delivery. Verified means calendar ID and date matched, with watch sync still untested.
+
+### Running fields
+
+- Use warmup, run, rest, recovery or cooldown. Duration accepts s, min, m, km, mi, lap (manual), bpm or watts (threshold, no explicit crossing direction). Use instructions for names and cues up to 128 characters, description for context up to 512. Include terrain, discretion, ranges and drill links here. These fields go to Garmin. Watch display varies.
+- Native groups allow two levels and 2–30 repetitions. between_only skips the last recovery or rest. Device support for nested groups, skip flags, sensors and power varies. Confirm compatibility before sending. Chronicle cannot detect the watch model here.
+- Targets include free, bpm:z1 through z5, watts:z1 through z7, rpm:170-180 (running cadence), watts:250, bpm:140-150 and pace:420-430 (seconds/mile). Supply athlete refs such as {"pace:HM":400,"watts:CP":300}. Use pace:$HM+15, pace:$HM+10..$HM+15 or watts:$CP*90%. Percentages scale the stated unit. Use one step per progression segment. Use {"pace:configuredMP":"goal"} with pace:$configuredMP only for a saved marathon goal. Other references are explicit snapshots. Never substitute predictions or default legacy pace tables.
+- One ungrouped remaining warmup, run or cooldown fills a fixed-distance session. A 1 m rounding tolerance applies. Time, sensor and lap steps make distance uncertain. Use lap with a cue to finish at the daily total if approved. Optional strides within mileage and flexible finishes require instructions and athlete discretion. No automatic conditional branches.
+- The worker checks the visible Garmin calendar for structured runs before upload. An occupied workout date or unreadable calendar requires review. This cannot exclude concurrent edits or hidden adaptive plans. Existing sessions are append-only through Coach. No remote deletion or rescheduling is exposed.

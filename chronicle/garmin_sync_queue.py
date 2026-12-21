@@ -21,6 +21,9 @@ def build_running_workout(workout, goal):
     """Translate a validated Chronicle definition to Garmin running step DTOs."""
     if workout.get("workout_type") != "run":
         raise ValueError("Only structured runs are supported")
+    if "prescription" in workout:
+        from .prescription import compile_run
+        return compile_run(workout["prescription"])[0]
     kinds = {
         "warmup": (1, "warmup"),
         "cooldown": (2, "cooldown"),
@@ -61,9 +64,9 @@ def build_running_workout(workout, goal):
                 "stepOrder": len(steps) + 1,
                 "stepType": {"stepTypeId": kind, "stepTypeKey": name, "displayOrder": kind},
                 "endCondition": {
-                    "conditionTypeId": 2 if timed else 1,
+                    "conditionTypeId": 2 if timed else 3,
                     "conditionTypeKey": "time" if timed else "distance",
-                    "displayOrder": 2 if timed else 1,
+                    "displayOrder": 2 if timed else 3,
                     "displayable": True,
                 },
                 "endConditionValue": value,
@@ -90,9 +93,9 @@ def build_running_workout(workout, goal):
                 elif resolved.get("target_type") == "pace":
                     step.update(
                         targetType={
-                            "workoutTargetTypeId": 5,
-                            "workoutTargetTypeKey": "speed.zone",
-                            "displayOrder": 5,
+                            "workoutTargetTypeId": 6,
+                            "workoutTargetTypeKey": "pace.zone",
+                            "displayOrder": 6,
                         },
                         targetValueOne=1609.344 / resolved["slow_seconds_per_mile"],
                         targetValueTwo=1609.344 / resolved["fast_seconds_per_mile"],

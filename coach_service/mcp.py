@@ -79,14 +79,14 @@ def schemas():
     step = _object(
         {
             "type": {"type": "string", "enum": ["warmup", "run", "recovery", "rest", "cooldown"]},
-            "duration": {"type": "string", "description": "e.g. 10min, 60s, 400m, 5km or 1mi"},
-            "target": {"type": "string", "description": "H(z2) or Chronicle pace P($strength)"},
+            "duration": {"type": "string", "description": "structured_run also accepts lap, remaining, 140bpm, 250watts. e.g. 10min, 60s, 400m, 5km or 1mi"},
+            "target": {"type": "string", "description": "structured_run uses free, pace:420-430 (s/mi), bpm:z2, watts:z3, rpm:180 or pace:$MP+15 with refs {pace:MP:420}. Legacy H(z2) or Chronicle pace P($strength)"},
             "repeat": integer,
-            "recovery": string,
+            "recovery": string, "instructions": string,
         },
         ["type", "duration"],
     )
-    group = _object({"repeat": integer, "steps": _array(step, 30)}, ["repeat", "steps"])
+    group = _object({"between_only": {"type":"boolean"}, "repeat": integer, "steps": _array(step, 30)}, ["repeat", "steps"])
     exercise=_object({"exercise":string,"reps":integer,"seconds":integer,"kg":number,"instructions":string},["exercise"])
     lift=_object({**exercise["properties"],"sets":integer,"rest_s":integer,"superset":_array(exercise,6)},[])
     plan = _object(
@@ -95,7 +95,7 @@ def schemas():
             "planned_miles": number,
             "workout_code": string,
             "workout": _object(
-                {"label": string, "type":string, "steps": _array({"oneOf": [step, group, lift]}, 30)}, ["label", "steps"]
+                {"label": string, "type":string, "description":string, "refs":{"type":"object","additionalProperties":{"oneOf":[number,{"const":"goal"}]}}, "steps": _array({"oneOf": [step, group, lift]}, 30)}, ["label", "steps"]
             ),
         },
         ["date_local", "planned_miles"],
@@ -106,7 +106,7 @@ def schemas():
     )
     return {
         "query": _object(query, ["op"]),
-        "preview": plan,
+        "preview": {"oneOf":[plan,_object({"templates":_array({"oneOf":[string,plan["properties"]["workout"]]},42),"calendar":_array({"type":"array","items":{"type":["string","number"]},"description":"[date, zero-based template index, miles] or [rest date]"},42)},["templates","calendar"])]},
         "apply": approval,
         "garmin": approval,
         "status": _object({"draft_id": string}, ["draft_id"]),

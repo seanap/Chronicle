@@ -408,6 +408,42 @@ class CoachAPI(unittest.TestCase):
         self.assertNotIn("notes", str(dto))
         self.assertEqual(self.send("garmin", ack, "fixture-write").get_json()["garmin"], "verified")
 
+    def test_calendar_delivery_conflict_and_resume(self):
+        tomorrow=str(dt.date.fromisoformat(self.day)+dt.timedelta(days=1))
+        template=dict(type="structured_run",label="Hill",steps=[
+            dict(type="warmup",duration="1mi"),
+            dict(repeat=10,steps=[dict(type="run",duration="20s",instructions="5K effort"),
+                                  dict(type="recovery",duration="lap")])])
+        self.proposal=dict(templates=[template],calendar=[[self.day,0,8],[tomorrow,0,8]])
+        ack=self.apply()
+        for _ in range(2):
+            self.assertEqual(self.send("garmin",ack,"fixture-write").status_code,200)
+        remote=Mock()
+        remote.upload_workout.return_value={"workoutId":855}
+        remote.get_scheduled_workouts.side_effect=[
+            {"calendarItems":[dict(date=self.day,itemType="workout")]},
+            {"calendarItems":[]},
+            {"calendarItems":[dict(date=tomorrow,workoutId=855)]}]
+        for _ in range(3):
+            coach_actions.process_pending(self.settings,lambda:remote)
+        remote.upload_workout.assert_called_once()
+        remote.schedule_workout.assert_called_once_with(855,tomorrow)
+        steps=remote.upload_workout.call_args.args[0]["workoutSegments"][0]["workoutSteps"]
+        self.assertEqual(steps[0]["endCondition"]["conditionTypeId"],3)
+        self.assertEqual(steps[1]["workoutSteps"][1]["endCondition"]["conditionTypeId"],1)
+        rows=self.send("status",{"draft_id":ack["draft_id"]}).get_json()["sessions"]
+        self.assertEqual([r[2] for r in rows],["needs_review","verified"])
+
+    def test_explicit_marathon_goal(self):
+        self.proposal["workout"] = dict(type="structured_run", label="MP",
+            refs={"pace:configuredMP": "goal"},
+            steps=[dict(type="run", duration="remaining", target="pace:$configuredMP")])
+        self.assertEqual(self.send("preview", self.proposal).status_code, 400)
+        storage.set_plan_setting(self.path, "pace_workshop.marathon_goal", "3:30:00")
+        ack = self.preview()
+        storage.set_plan_setting(self.path, "pace_workshop.marathon_goal", "3:31:00")
+        self.assertEqual(self.send("apply", ack, "fixture-write").status_code, 409)
+
     def test_no_repost_on_uncertain_garmin_outcome(self):
         ack = self.enqueue()
         remote = Mock()

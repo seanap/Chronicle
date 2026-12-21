@@ -739,6 +739,18 @@ def _parse_garmin_workout_payload(
             workout_type="strength",run_type_default="Strength",shorthand=summary,structure=summary,parsed_shorthand=[],
             structured_steps=deepcopy(raw_steps),strength=True,tags=_normalize_tags(payload.get("tags")),notes=str(payload.get("notes") or ""),
             source_workout_id=_normalize_workout_id(payload.get("source_workout_id")))
+    if workout_type == "run" and "prescription" in workout_payload:
+        from .prescription import compile_run
+        spec = workout_payload["prescription"]
+        if not isinstance(spec, dict) or spec.get("label") != step_name or spec.get("steps") != raw_steps:
+            raise ValueError("Inconsistent running prescription")
+        compile_run(spec)
+        code = _normalize_workout_id(payload.get("workout_id") or workout_id or step_name)
+        return dict(workout_id=code, workout_code=code, label=step_name, title=step_name,
+                    library=_normalize_workout_library(payload.get("library")), workout_type="run",
+                    run_type_default="SOS", shorthand=step_name, structure=step_name, parsed_shorthand=[],
+                    structured_steps=raw_steps, prescription=spec, tags=[], notes=spec.get("description",""),
+                    source_workout_id="")
     steps = _parse_structured_steps(raw_steps)
     label = _normalize_workout_label(step_name, fallback=str(workout_name or workout_id or "Workout"))
     target_id = _normalize_workout_id(payload.get("workout_id") or workout_id or label)
@@ -765,6 +777,9 @@ def _parse_garmin_workout_payload(
 
 def _workout_record_for_yaml(record: dict[str, Any]) -> dict[str, Any]:
     structured_steps = record.get("structured_steps")
+    if "prescription" in record:
+        return dict(library=record["library"], workout=dict(type="Run", name=record["label"],
+                    steps=deepcopy(structured_steps), prescription=record["prescription"]))
     if record.get("strength"):
         return dict(library=record["library"],run_type_default="Strength",workout=dict(type="Strength",name=record["label"],steps=structured_steps),tags=record.get("tags",[]),notes=record.get("notes",""))
     if not isinstance(structured_steps, list) or not structured_steps:
