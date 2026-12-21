@@ -100,10 +100,14 @@ def socket_test(home,c,agent,profile):
     name=deploy.volume(target,"socket",True)
     deploy.compose(home,target,"up","-d","--no-build","--pull","never",base.WORKER)
     cid=deploy.owned(target)[base.WORKER]["cid"]
+    # A socket file can outlive the previous worker across profile switches.
+    connect = "import socket; s=socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect('/run/chronicle-coach/coach.sock'); s.close()"
     for _ in range(45):
-        if not base.docker("exec",cid,"test","-S","/run/chronicle-coach/coach.sock",check=False).returncode:
+        if not base.docker("exec",cid,"python","-I","-c",connect,check=False).returncode:
             break
         time.sleep(1)
+    else:
+        raise RuntimeError("Replacement worker socket did not accept connections")
     mount="type=volume,src="+name+",dst=/var/lib/chronicle-coach,readonly"
     def probe(uid,code):
         result=base.docker("run","--rm","--pull","never","--network","none","--read-only","--cap-drop","ALL",
